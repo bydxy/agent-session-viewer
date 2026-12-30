@@ -1,0 +1,33 @@
+# Node and tooling
+node_modules/
+npm-debug.log*
+.pnpm-store/
+.yarn/
+
+# Rust and Tauri
+target/
+.DS_Store
+*.rs.bk
+
+# Local builds and generated output
+dist/
+build/
+out/
+coverage/
+.tmp/
+.tmp-*/
+
+# Local Codex data and private fixtures
+.codex/
+fixtures/local/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.jsonl
+*.jsonl.zst
+
+# IDE and operating system files
+.vscode/
+.idea/
+*.swp
+Thumbs.db
