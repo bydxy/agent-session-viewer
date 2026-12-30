@@ -45,3 +45,10 @@
 - **背景**：后续功能模块众多（解析、索引、监听、脱敏、Tauri 宿主、UI 组件库、时间线等），单一串行推进效率较低，而无约束并发极易导致架构冲突与视觉分裂。
 - **决策**：由 Gemini 担任主控架构师与验收负责人，采用“公共接口/Tokens 冻结 → 按正交 Write Scope 拆分 Wave（并发上限 10 个 Codex）→ 独立分支与 `git worktree` → 严格 TDD + 交叉审查 + 逐项门禁实测”的协作流水线。
 - **权衡**：派单前需要前置接口设计开销，但消除了并行重写与后期大规模冲突返工成本。
+
+## ADR-007：阶段 5 开发期工具链引入 `@playwright/test` 与 `@tauri-apps/cli`
+
+- **状态**：已采纳（阶段 5 测试与发布工具引入）
+- **背景**：需要执行真实浏览器渲染 E2E、浅/深双主题与多分辨率（`1280×820`、`720×520`、`760×540`）视觉回归，以及 Windows `.exe` / 安装包 Release 打包验证。
+- **决策**：仅在根 `package.json` `devDependencies` 引入 `@playwright/test`（Apache-2.0）与 `@tauri-apps/cli`（MIT OR Apache-2.0），通过已锁定的 `package-lock.json` 管理，不引入任何前端运行时库，不增大 Web / WebView2 生产包体积。
+- **权衡**：零生产包体积增长，且全自动化门禁与 CI 可统一通过 `npx playwright` / `npx tauri` 执行。

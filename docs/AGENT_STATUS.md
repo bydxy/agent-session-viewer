@@ -18,10 +18,10 @@
 | `Codex 07` | 会话管理、搜索、筛选、前端服务契约 | `IDLE` | 已归档 `main` (`5cd7172`) | 待领取视觉联调支持 | `T-304` 23/23 通过 |
 | `Codex 08` | 2D 时间线、调用链、子智能体关系、Diff、3D 壳 | `IDLE` | 已归档 `main` (`4e82eb4`) | 待领取 `T-402` 视觉联调 | `T-305` 与 `T-307` 已合入并通过 |
 | `Codex 09` | 脱敏导出、Token/性能统计、设置 | `IDLE` | 已归档 `main` (`57fe785`) | 待领取发布辅助 | `T-306` 25/25 通过 |
-| `Codex 10` | 自动化测试、代码交叉审查、压测、质量保障 | `IDLE` | 只读 / 隔离 Worktree | 即将领取 `T-210` 与 `T-401` | Round 4 实测通过 |
+| `Codex 10` | 自动化测试、代码交叉审查、压测、质量保障 | `ACTIVE` | `codex/w2-t210-integration` (`.worktrees/t210`) | `T-210`（跨层 IPC/只读 SHA-256 守卫与 10k/100k 压测） | Round 4 实测通过 |
 
 ---
 
 ## 2. 活跃 Worktree 清单
 
-- （当前无活跃临时 Worktree，等待为 `T-210` 分配隔离 Worktree）
+- `E:/ai/shishi/.worktrees/t210` -> `codex/w2-t210-integration`（Codex 10 / `T-210`）
