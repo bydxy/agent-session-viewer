@@ -7,6 +7,8 @@
 ## [Unreleased]
 
 ### Added
+- `T-301`：完成 `apps/desktop`（Tauri 2 薄宿主），落地 13 个 `async` + `spawn_blocking` IPC 命令、`archive://updated` watcher 事件桥、单实例锁、WorkArea 校验窗口恢复、Windows 自定义无边框标题栏、`window_min(z)` 缩放约束与安全 URL/目录启动。
+- `T-209`：完成 `crates/agent-cli` 命令行（`scan`/`search`/`stats`/`export`/`rebuild-index`/`doctor`）与只读 `127.0.0.1` 本地 Web SSE 服务（`Host`/`Origin` DNS Rebinding 防护、精确 MIME 静态服务与路径规范化防穿越）。
 - `T-307`：通过 `@asv/ui/timeline3d` 子路径导出与动态 `import()` 分包合入可插拔 3D 空间时间线视图（支持无 WebGL 自动回退 2D、`data-theme` 实时取色同步、Windows HiDPI 百分比标签定位与不可见休眠）。
 - 主工作台集成（`App.tsx`）：接入三栏自适应布局、`960px`/`1120px` 抽屉/停靠响应、Windows 44px 无边框窗口控制、快捷键与非伪造冷启状态页，并打通 `Timeline` / `Agents` / `Analytics` / `3D` 四视图切换。
 - `T-208`：实现 Tokio 防抖监听与增量追尾引擎（`crates/agent-core/src/watcher.rs`），支持半行缓冲、截断/轮转重建、有界事件总线与优雅停机。
