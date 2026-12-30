@@ -1,15 +1,15 @@
 # 当前整体开发进度（Progress）
 
-> 更新时间：`T-209`（`agent-cli`）与 `T-301`（Tauri 2 桌面宿主）均已完成复审加固并合入 `main`，Rust 工作区 55/55 全绿、Frontend 35/35 全绿、Zero Clippy Warnings；阶段 3/4 前端与桌面宿主 100% 完成，立即进入 `T-210` 全链路集成压测与阶段 5 实机测试与正式发布。
+> 更新时间：`T-502` Windows Release 安装包（NSIS `3.64 MiB` / MSI `5.26 MiB` / `.exe` `14.42 MiB`）与本机安装->冷启动->加载->卸载全流程验证已通过，当前已完成 23 / 24 项任务（`95.8%`），立即执行 `T-503` GitHub 推送、Release 发布与资产下载核验。
 
 ---
 
 ## 1. 总体进度统计
 
-- **当前所处阶段**：阶段 2/5 衔接（核心与桌面全量合流，启动 `T-210` 与 Playwright/实机调优/Windows 打包）
-- **总任务数**：`24`（阶段 1: `1` / 阶段 2: `10` / 阶段 3-4: `7` / 阶段 5: `6`；当前：`17 Done / 1 InProgress / 6 TODO`）
-- **已完成任务**：`17 / 24`（`70.8%`，完成 `T-101`、`T-201`~`T-209`、`T-301`~`T-307`）
-- **正在进行**：`T-210`（全工作区只读防写守卫、IPC 契约交叉校验与 10k/100k 初始压测）
+- **当前所处阶段**：阶段 5 正式发布（本地构建/测试/安装卸载闭环已完成，执行 GitHub Release 与远程验证）
+- **总任务数**：`24`（阶段 1: `1` / 阶段 2: `10` / 阶段 3-4: `7` / 阶段 5: `6`；当前：`23 Done / 1 InProgress / 0 TODO`）
+- **已完成任务**：`23 / 24`（`95.8%`，完成 `T-101`、`T-201`~`T-210`、`T-301`~`T-307`、`T-401`~`T-403`、`T-501`、`T-502`）
+- **正在进行**：`T-503`（推送 `main` 分支、创建 `v0.1.0` Release、上传 Windows 产物并核验下载可用）
 
 ---
 
@@ -18,26 +18,18 @@
 | 阶段 | 包含任务 | 已完成 | 进行中 | 待开发 | 阻塞 | 完成率 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 阶段 1：规范与设计系统基线 | `T-101` | 1 | 0 | 0 | 0 | 100% |
-| 阶段 2：`agent-core`、索引、监听与 CLI | `T-201` ~ `T-210` | 9 | 1 | 0 | 0 | 90.0% |
-| 阶段 3/4：Tauri 2 桌面宿主与 2D/3D 前端 | `T-301` ~ `T-307` | 7 | 0 | 0 | 0 | 100.0% |
-| 阶段 5：E2E/压测优化与正式发布 | `T-401` ~ `T-503` | 0 | 0 | 6 | 0 | 0% |
+| 阶段 2：`agent-core`、索引、监听与 CLI | `T-201` ~ `T-210` | 10 | 0 | 0 | 0 | 100% |
+| 阶段 3/4：Tauri 2 桌面宿主与 2D/3D 前端 | `T-301` ~ `T-307` | 7 | 0 | 0 | 0 | 100% |
+| 阶段 5：E2E/压测优化与正式发布 | `T-401` ~ `T-503` | 5 | 1 | 0 | 0 | 83.3% |
 
 ---
 
 ## 3. 已完成与最近里程碑验证摘要
 
-- **`T-301`（`apps/desktop` Tauri 2 桌面宿主）**：落地 `DesktopBackend` 与全部 13 个 `#[tauri::command(rename_all = "snake_case")]` 异步 `spawn_blocking` 接口、`archive://updated` 事件桥、单实例锁定、WorkArea 窗口恢复（过滤 Windows 最小化异常坐标）、Windows 无边框自定义标题栏控制、`window_min(z)` 缩放约束与安全 URL/目录打开；`cargo clippy --workspace --all-targets --offline -- -D warnings` 零告警，`desktop_ipc_tests` 4/4（工作区总计 55/55）全绿。
-- **`T-209`（`crates/agent-cli`）**：实现 `scan`/`search`/`stats`/`export`/`rebuild-index`/`doctor`/`serve`（仅绑 `127.0.0.1` + `Host`/`Origin` DNS Rebinding 防护 + SSE + 静态资源 MIME 精确映射与 `Component::Normal`/Canonical 路径防穿越）；`cli_tests` 3/3 全绿。
-- **`T-307` & 主工作台 `App.tsx`（`4e82eb4`）**：打通三栏自适应桌面布局（`1120px`/`960px` 断点、拖拽分栏、Windows 自定义 44px 标题栏控制、全局快捷键、显式“Local backend required”非伪造冷启屏），并以 `@asv/ui/timeline3d` 动态分包合入 `3D` 视图（`dist/assets/timeline3d-*.js` 8.52 kB 独立加载，无 WebGL 自动回退 2D）；`tsc --noEmit`、`eslint`、`vitest run`（35/35）与 `npm run check` 全绿。
-- **`T-208`（`0b5530a`）**：实现 Tokio 防抖监听与增量追尾引擎（半行缓冲、截断/轮转探测、有序批处理与停机协调）；隔离 `db_dir` 外部目录校验，Rust Core 全部 `48/48` 测试与 `clippy -D warnings` 全绿。
-- **FTS5 `detail=none` 根因修复（`028ed41`）**：修复无内容表 `detail='none'` 在含下划线/连字符查询词时触发 `"fts5: phrase queries are not supported"` 错误，统一按词法切片并显式 `" AND "` 引号连接。
-- **`T-204`（`811b31b`）**：实现流式 JSONL/Zstd 解析器（8MB 单行保护、唯一工具输出事件 ID 消除 SQLite 主键冲突、顶层 `timestamp` 与 `token_count.info` 变体支持、增量恢复保真 `session_id`、半行缓冲与 `parse_error` 降级）；全套 `agent-core` 43/43 测试与 `cargo fmt`、`npm run check` 全绿。
-- **`T-303`（`f54b7d8`）**：完成 1:1 严格 TypeScript 领域模型、Tauri 2（含原生 `transformCallback` + `plugin:event|listen` 回退）/ HTTP SSE / 内存三端适配、`RequestSequencer` 防竞态与全局快捷键/偏好设置 Hook；`tsc --noEmit`、`eslint`、`vitest run`（18/18）、`vite build` 与 `npm run check` 全绿。
-- **Tauri 2 桌面骨架（`acb8f1e`）**：初始化 `apps/desktop/src-tauri` 图标/配置/Capabilities，离线锁定 Tauri 2 全部 354 个依赖包并编译验证通过。
-- **`T-201`**：完成 Rust Workspace 搭建与冻结公共数据结构（`model.rs`、`error.rs`、`SessionSourceAdapter`），`cargo fmt`/`clippy -D warnings`/`cargo test`（10/10）全通过并合入 `main`（`e0fbc9f`）。
-- **`T-203`**：实现只读 `CODEX_HOME` 探测、优先级解析与源文件枚举（防符号链接与越界路径、读写前校验、错误透明暴露），通过 6/6 `discovery_tests`（全套 22/22）并合入 `main`（`eb22bc6`）。
-- **`T-206`**：实现位置限定脱敏规则（工具入参 `signature`/`user_id` 永不豁免、UUID 标识保留与脱敏幂等、`codex_home` 防写拦截与原子临时重命名导出），通过 6/6 `redact_export_tests`（全套 34/34）合入 `main`（`a29f88e`）。
-- **`T-205`**：实现物理隔离 SQLite WAL + 增量 FTS5（`content='', detail='none', contentless_delete=1`）可重建索引及局部 `seek(byte_offset)` 上下文回读，并通过 6/6 `index_tests`（全套 28/28）合入 `main`（`c02db91`）。
-- **`T-207`**：实现真实统计聚合 `stats.rs`（严格区分 `None` 缺失 Token、纯整数 RFC3339 耗时计算、工具与模型统计），`16/16` 单测与静态检查全绿并合入 `main`（`d4a0b36`）。
-- **`T-302`**：搭建前端 Monorepo 骨架（`package.json`、`tsconfig`、`eslint`、`vitest`、`apps/web`、`packages/ui`），完整落地 `--asv-*` Tokens（Light/Dark、`html.win`、`--asv-dpx`/`--asv-scrollbar-w`）及 19 个公共组件，静态守卫与单测 `9/9` 及 Vite 构建（75KB gzip JS）全绿并合入 `main`（`dc05d6c`）。
-- **工具链状态**：`rustc 1.101.0`、`cargo 1.101.0`、`rustfmt`、`clippy`、`node v24.24.0`、`npm 11.10.1`、VS 18、已锁定并离线缓存 Wave 2B Rust 依赖（103 packages，含 `rusqlite` `bundled`、`zstd`、`tokio`、`notify`、`regex`、`clap`）。
+- **`T-502`（Windows 打包与实机安装/卸载闭环）**：执行 `npx tauri build` 生成 `agent-desktop.exe`（`14.42 MiB`）、NSIS 安装包（`3.64 MiB`）与 MSI 安装包（`5.26 MiB`）；在隔离沙箱中完成 NSIS `/S` 静默安装、安装版 `1942×1286` HiDPI 冷启动截图、7 会话 / 53 事件加载（SHA-256 源只读 8/8 不变）与 `/S` 卸载及 HKCU 注册表清理校验。
+
+- **`T-501`（依赖清理、CI/CD 升级与文档定稿）**：`cargo clippy -- -W unused-crate-dependencies` 零冗余告警，升级 [ci.yml](../.github/workflows/ci.yml)（Ubuntu Core/Web + Windows Desktop/E2E）与 [release.yml](../.github/workflows/release.yml)，更新双语 `README` 与全套台账。
+- **`T-402`（Windows Tauri 2 实机窗口核验 `1565a64`）**：实机启动 Release 版 `agent-desktop.exe` 并截取 `1942×1286` HiDPI 实况图；修复受限会话下 KnownFolders `unknown path` 崩溃回退（`ASV_DATA_DIR`/环境变量兜底）、修正 Maximize/Restore 窗口控制图标、完善 `Sessions` 侧边栏标题与初始时间线停驻首位，验证 `window_state.json` 持久化、只读 SHA-256 零修改（8/8）与 `34.84 MB` 宿主进程 RSS。
+- **`T-403`（10k/50k/100k 流式分块与 SQL 聚合优化 `16badbc`）**：落地 `parse_rollout_incremental_chunked`（1,000 条提交一批）、`get_session_summary_by_source`、`prepare_cached` + `RETURNING rowid` 与纯 SQL `compute_stats_overview`，100k 事件扫描峰值 RSS 由 `790.91 MB` 降至 `20.88 MB`（降幅 37.9x），50k 由 `400.64 MB` 降至 `20.73 MB`；10k Playwright 压测测得冷启 TTI `361 ms`、FTS5 RTT `20.3 ms`、虚拟滚动 `148 fps`（仅挂载 14–23 DOM 行）。
+- **`T-401`（Playwright E2E 与视觉回归 `a6adadb`）**：新增 Light/Dark 与 `1280×820`、`760×540`、`720×520` 三断点浏览器自动化验收，修复 `/api/stats` 轮询风暴、SQLite 会话排序、`<960px` 紧凑首屏与标签重叠问题。
+- **`T-210`（契约守卫与嵌套 JSON 脱敏 `6ba5831`）**：新增跨层 IPC/HTTP 契约守卫（`verify-contracts.mjs`）、多 fixture SHA-256 只读防写测试与 10k/100k CLI 基准脚本；补全工具字符串化 JSON 参数脱敏覆盖。

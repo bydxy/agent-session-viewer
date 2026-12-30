@@ -9,7 +9,7 @@ v0.1 targets **locally persisted Codex sessions only**. Cloud-only state, delete
 | Artifact | Role | Failure Handling |
 | --- | --- | --- |
 | `sessions/**/*.jsonl` | Primary rollout event stream | Single bad line emits `parse_error`; subsequent lines continue. |
-| `sessions/**/*.jsonl.zst` | Compressed rollout stream | Streamed via Zstd decoder when implemented; explicit `unsupported` status otherwise. |
+| `sessions/**/*.jsonl.zst` | Compressed rollout stream | Streamed via `zstd::stream::Decoder` (`parse_rollout_incremental_chunked`). |
 | `session_index.jsonl` | Fast session list & titles | Optional; fallback to scanning `sessions/`. |
 | `state_5.sqlite` / `thread_history` | Optional metadata & thread links | Read-only hint only; schema drift never blocks rollout parsing. |
 

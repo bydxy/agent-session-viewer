@@ -1,83 +1,106 @@
 <div align="center">
   <img src="./assets/agent-icon.png" alt="agent会话展示" width="88" />
   <h1>agent会话展示</h1>
-  <p><strong>Agent Session Viewer</strong> — 本地优先的 Codex 会话可观测工具</p>
+  <p><strong>Agent Session Viewer</strong> — 快速、本地优先的 Codex 会话可观测工作台</p>
   <p>
     <a href="./README.md">English</a> ·
     <a href="./docs/ARCHITECTURE.md">架构设计</a> ·
-    <a href="./docs/ROADMAP.md">开发路线</a> ·
+    <a href="./docs/DEVELOPMENT.md">开发指南</a> ·
+    <a href="./docs/PERFORMANCE.md">性能实测</a> ·
     <a href="./docs/COMPATIBILITY.md">兼容策略</a> ·
     <a href="./CONTRIBUTING.md">参与贡献</a>
   </p>
   <p>
     <a href="https://github.com/bydxy/agent-session-viewer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/bydxy/agent-session-viewer?style=flat-square&color=1f2937" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/release-v0.1.0-1f6feb?style=flat-square" alt="v0.1.0" />
     <img src="https://img.shields.io/badge/scope-仅支持%20Codex-0f766e?style=flat-square" alt="Codex" />
-    <img src="https://img.shields.io/badge/stage-文档与架构基线-334155?style=flat-square" alt="文档基线" />
+    <img src="https://img.shields.io/badge/desktop-Windows%20Tauri%202-334155?style=flat-square" alt="Windows Tauri 2" />
   </p>
 </div>
 
 <p align="center">
-  <img src="./assets/agent-hero.png" alt="agent会话展示 2D 时间线界面预览" width="880" />
+  <img src="./assets/agent-hero.png" alt="agent会话展示 2D 时间线工作台" width="880" />
 </p>
-<p align="center"><sub>概念设计预览：三栏式 2D 时间线与事件检查器。</sub></p>
+<p align="center"><sub>三栏式桌面工作台实景预览：虚拟化会话侧边栏、2D 执行时间线与按需展开检查器。</sub></p>
 
 ---
 
-**agent会话展示**（Agent Session Viewer）将本机已落盘的 **Codex** 会话日志整理为可检索的时间线记录，方便直接回看提示词、工具调用、命令输出、错误重试、子 Agent 分支与 Token 消耗，同时保证原始会话文件不被改动。
+**agent会话展示**（Agent Session Viewer）将本机已落盘的 **Codex** 会话日志（`CODEX_HOME` / `~/.codex`）索引为可检索、可回放、可审计的工程时间线。项目基于 Rust、Tauri 2、SQLite FTS5、React、TypeScript 与 TanStack Virtual 构建，支持在不改动任何源文件的前提下查看提示词、工具调用、命令输出、错误重试、子智能体调用链与 Token 统计。
 
 > [!NOTE]
-> 仓库当前处于**架构与文档基线阶段**（`npm run check`），实现进度见 [docs/ROADMAP.md](./docs/ROADMAP.md)。本项目为独立社区项目，与 OpenAI 无关。
+> 本项目为独立社区开源项目，与 OpenAI 无关。Windows 桌面端（`.exe`、NSIS/MSI 安装包）、`agent` CLI 与本地只读 Web 模式已完成沙箱实测；macOS 与 Linux 安装包尚未在对应宿主机上实测。
 
-## 设计目标
+## 核心能力
 
-- **高吞吐与低占用** — 计划采用 Rust 流式解析核心（`agent-core`）、字节偏移增量读取与可重建的 SQLite + FTS5 索引，搭配 Tauri 2 桌面壳以保持大日志下的响应速度。
-- **2D 优先的阅读视图** — 默认采用高对比、结构清晰的 2D 时间线，通过虚拟滚动承载万级以上事件，并按需展开原始 JSON 与源码偏移；3D 视图作为独立的可选渲染层，缺少 WebGL 时自动回退到 2D。
-- **绝对只读、本地优先** — 不修改、不删除、不截断任何 Codex 文件，也不重新执行日志中的历史命令；默认本地处理、无后台遥测；界面展示、脱敏复制与导出均经过 `redact` 处理，文件导出需用户显式确认脱敏预览。
-- **面向格式演进的容错** — 单行 JSON 损坏会生成可恢复的 `parse_error` 事件而不阻断后续解析；遇到未知记录类型或扩展字段时，保留原始记录并降级展示。
+- **绝对只读源数据**：永不写入、修改、截断或删除 `CODEX_HOME` 下的原始日志，也永不重放历史命令；界面展示、快捷复制与文件导出均通过 `redact` 脱敏引擎，文件导出前强制要求确认脱敏预览并禁止写入 `CODEX_HOME`。
+- **流式分块解析核心（`agent-core`）**：支持 `.jsonl` 与 `.jsonl.zst`（Zstandard）按 `1,000` 条分块流式解析、基于字节偏移的毫秒级增量追尾、以及可随时重建的 WAL SQLite + `events_fts`（`content=''`, `detail='none'`），10 万事件建库峰值内存稳定在 **约 21 MB RSS**。
+- **2D 优先工作台与按需 3D 层**：原生无边框浅/深色桌面界面（适配 `1280×820` 至 `720×520` 与 Windows HiDPI），虚拟时间线承载万级事件仅挂载 `14–23` 个 DOM 节点；内置 `Ctrl+K` 全局全文检索、多智能体调用关系图、SQL 聚合统计面板，以及独立分包懒加载的可选 3D 视图（无 WebGL 自动回退 2D）。
+- **面向格式演进的容错**：单行 JSONL 损坏会发出可恢复的 `parse_error` 事件而不中断读取；未知顶层记录类型或扩展字段完整保留于 `raw` 与 `extensions` 中降级查看。
 
-## 目标架构
+## 技术架构
 
-桌面端、CLI 与本地 Web 端计划共用同一套 Rust Core 输出的规范化事件模型（Canonical Event Model）：
+桌面端、CLI 与显式开启的本地只读 HTTP/SSE Web 模式共用同一套 `crates/agent-core` 事件模型与索引底座：
 
 ```mermaid
 flowchart LR
-    A["Codex Home<br/>sessions/**/*.jsonl / .jsonl.zst / session_index.jsonl"] --> B["crates/agent-core (Rust)<br/>流式解析 · 监听 · 索引"]
+    A["Codex Home（绝对只读）<br/>sessions/**/*.jsonl / .jsonl.zst / session_index.jsonl"] --> B["crates/agent-core (Rust)<br/>流式解析 · 监听 · 索引 · 脱敏"]
     B --> C["Canonical Event Model<br/>source.file · source.line · source.byte_offset"]
     C --> D["apps/desktop (Tauri 2)"]
-    C --> E["apps/web (显式开启本地 HTTP / SSE)"]
-    C --> F["crates/agent-cli"]
+    C --> E["crates/agent-cli (CLI & 127.0.0.1 HTTP/SSE)"]
+    D --> F["apps/web + packages/ui (React / TS)"]
+    E --> F
 ```
 
-| 模块 | 技术方向 | 职责 |
+## 实测性能（Windows `--release`）
+
+以下数据来自本机隔离临时目录中的 `--release` 基准测试与 Playwright 实测（见 `tests/rust/benchmark.py` 与 `tests/e2e/perf-10k.spec.ts`）：
+
+| 测试场景 | 指标 | 实测结果 |
 | --- | --- | --- |
-| `crates/agent-core` | Rust、SQLite (FTS5)、Zstd | 流式读取、版本化 Codex 解析器、字节偏移续读、文件监听、导出脱敏。 |
-| `apps/desktop` | Tauri 2、React、TypeScript | 原生桌面窗口、IPC 实时推送、本地索引同步更新。 |
-| `apps/web` | React、TypeScript、TanStack Virtual | 共享 UI（`packages/ui`）：2D 时间线、Agent 会话树、工具链视图与可选 3D 视图（HTTP/SSE 仅按需显式开启）。 |
-| `crates/agent-cli` | Rust | 命令行扫描、检索、诊断与脱敏导出。 |
+| 10,000 事件（`1.79 MB` JSONL） | 全量扫描 / 重建索引 / 峰值 RSS | `2058.75 ms` / `1103.84 ms` / `20.11 MB` |
+| 50,000 事件（`8.97 MB` JSONL） | 全量扫描 / SQL 统计 / 峰值 RSS | `4971.95 ms` / `124.38 ms` / `20.73 MB` |
+| 100,000 事件（`17.94 MB` JSONL） | 全量扫描 / FTS5 搜索 / 峰值 RSS | `9590.78 ms` / `80.58 ms` / `20.88 MB` |
+| 前端 10k 工作台 | 冷启动 TTI / 检索 RTT / 虚拟滚动帧率 | `361 ms` / `20.3 ms` / `148 fps` |
 
-完整模块边界、实时管线与数据一致性约定见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
+完整优化前/后对比、架构原理与产物体积预算见 [docs/PERFORMANCE.md](./docs/PERFORMANCE.md)。
 
-## 数据与隐私边界
+## 快速开始
 
-- **数据源范围**：首个版本仅支持本机已落盘且当前用户可见的 **Codex** 会话（`CODEX_HOME` / `~/.codex`）。
-- **唯一事实来源**：Rollout 文件（`sessions/**/*.jsonl`、`.jsonl.zst`）是事实来源；本地 SQLite 仅作检索加速层，可随时删除并重建。
-- **不可信文本原则**：会话中的命令输出与参数只作纯文本渲染，永不执行。
-- **展示与导出脱敏**：界面展示、剪贴板快捷脱敏复制与导出默认移除或替换账号标识、本机绝对路径、Git 远程地址、Token 与密钥；导出前必须显式确认脱敏预览并在分享前人工复核。
+### 从源码运行与构建
 
-详见 [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md)、[SECURITY.md](./SECURITY.md) 与 [docs/SECURITY.md](./docs/SECURITY.md)。
-
-## 仓库检查
-
-环境要求：Node.js 20+ 与 Git。
+环境要求：Rust（`1.85+` / Cargo）、Node.js（`20+`）；构建 Windows 桌面端需 MSVC Build Tools 与 WebView2 Runtime。
 
 ```bash
 git clone https://github.com/bydxy/agent-session-viewer.git
 cd agent-session-viewer
-npm run check
+npm ci
+
+# 运行 CLI 检查与本地只读 Web 服务
+cargo run -p agent-cli -- doctor
+cargo run -p agent-cli -- scan --json
+cargo run -p agent-cli -- search "cargo test"
+cargo run -p agent-cli -- stats --json
+cargo run -p agent-cli -- serve --port 4180 --web-dist apps/web/dist
+
+# 构建 Tauri 2 桌面端与安装包
+npx tauri build
 ```
 
-## 参与贡献与协议
+### 全量验证命令
 
-欢迎提交脱敏 fixture、格式兼容性观察与代码实现。贡献前请阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [AGENTS.md](./AGENTS.md)——**严禁提交真实 Codex 会话、账号信息、密钥或本机绝对路径**。
+```bash
+npm run check
+npm run lint
+npx tsc --noEmit
+npm test
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+npx playwright test
+```
+
+## 参与贡献与开源协议
+
+提交代码或脱敏 Fixture 前请阅读 [CONTRIBUTING.md](./CONTRIBUTING.md)、[AGENTS.md](./AGENTS.md) 与 [SECURITY.md](./SECURITY.md)——**严禁提交真实 Codex 会话、账号信息、密钥或本机绝对路径**。
 
 本项目采用 [MIT License](./LICENSE) 开源。

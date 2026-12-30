@@ -1,9 +1,9 @@
 # 开发工作流程与环境指南（Development Guide）
 
-本指南说明如何在本地搭建开发与验证环境、在规范基线之上推进后续实现阶段，以及如何制作和校验脱敏测试样例。
+本指南说明如何在本地搭建开发、测试与打包验证环境，以及如何制作和校验脱敏测试样例。
 
 > [!NOTE]
-> 当前仓库处于 **阶段 1（工程规范与设计系统基线）**。`Cargo.toml`（阶段 2）、`apps/desktop` 与前端构建链（阶段 4）将在对应开发阶段按 [ARCHITECTURE.md](./ARCHITECTURE.md) 规范正式建立。
+> 核心引擎（`crates/agent-core`、`crates/agent-cli`）、Tauri 2 桌面宿主（`apps/desktop`）与前端工作台（`packages/ui`、`apps/web`）均已落地并接入自动化测试与 Playwright 实机验证。
 
 ---
 

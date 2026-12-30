@@ -72,7 +72,8 @@
 
 | 实测项目 | 实测结果 | 对应基线 / 说明 |
 | --- | --- | --- |
-| 10k 已索引归档冷启动 TTI | `294 ms` | 基线 `< 600 ms`（通过） |
-| 10k 索引 HTTP + FTS5 检索接口 RTT | `20.2 ms`（含 UI 180ms 防抖总计 `255 ms`） | 基线 `< 150 ms`（通过） |
-| 10k 事件 `@tanstack/react-virtual` 滚动 | `129.7 fps`（`avgDeltaMs = 7.71 ms`，DOM 仅挂载 `14–23` 行，滚动高度 `927,163 px`） | 基线稳定 `60 fps`（通过） |
-| Vite 生产产物主 JS / 主 CSS | 主 JS `355.04 kB`（gzip `108.94 kB`）、主 CSS `53.38 kB`（gzip `8.23 kB`） | `timeline3d` 按需分包 `8.52 kB` JS + `1.96 kB` CSS |
+| 10k 已索引归档冷启动 TTI | `361 ms` | 基线 `< 600 ms`（通过） |
+| 10k 索引 HTTP + FTS5 检索接口 RTT | `20.3 ms`（含 UI 180ms 防抖总计 `274 ms`） | 基线 `< 150 ms`（通过） |
+| 10k 事件 `@tanstack/react-virtual` 滚动 | `148 fps`（`avgDeltaMs = 6.75 ms`，DOM 仅挂载 `14–23` 行，滚动高度 `926,825 px`） | 基线稳定 `60 fps`（通过） |
+| Vite 生产产物主 JS / 主 CSS | 主 JS `355.91 kB`（gzip `109.14 kB`）、主 CSS `54.17 kB`（gzip `8.32 kB`） | `timeline3d` 按需分包 `8.52 kB` JS + `1.96 kB` CSS |
+| Windows Tauri 2 发布版进程内存（沙箱运行 `fixtures/sanitized/`） | Rust 桌面宿主 `34.84 MB` RSS | 源目录 8 个测试文件 SHA-256 零修改验证通过 |

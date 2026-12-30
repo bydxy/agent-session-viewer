@@ -1,4 +1,4 @@
-name: Repository checks
+name: CI
 
 on:
   push:
@@ -6,20 +6,65 @@ on:
   pull_request:
     branches: [main]
 
-permissions:
-  contents: read
-
 jobs:
-  repository-check:
+  frontend-and-core-ubuntu:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Check repository structure
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install dependencies
+        run: npm ci
+      - name: Run repository hygiene check
         run: npm run check
-      - name: Check whitespace and conflict markers
+      - name: Run ESLint and TypeScript typecheck
+        run: |
+          npm run lint
+          npx tsc --noEmit
+      - name: Run UI & contract guards
+        run: |
+          npm test
+          node tests/rust/verify-contracts.mjs
+          npm run build
+      - name: Check Rust core & CLI
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy -p agent-core -p agent-cli --all-targets -- -D warnings
+          cargo test -p agent-core -p agent-cli
+      - name: Check whitespace errors
         run: git diff --check $(git hash-object -t tree /dev/null)
+
+  desktop-and-e2e-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install dependencies
+        run: npm ci
+      - name: Build web assets and release CLI for E2E
+        run: |
+          npm run check
+          npm run build
+          cargo build --release -p agent-cli
+      - name: Run full Rust workspace clippy and tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Run Playwright E2E and performance verification
+        run: npx playwright test
+      - name: Build desktop executable without installer bundle
+        run: npx tauri build --no-bundle
