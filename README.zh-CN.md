@@ -148,7 +148,7 @@ npm run check
 预期输出：
 
 ~~~text
-Repository checks passed. Verified required files.
+Repository checks passed. Verified 13 required files and bilingual README markers.
 ~~~
 
 CLI 和桌面程序命令会在真正实现并验证后补充到这里。
