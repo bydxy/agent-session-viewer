@@ -86,7 +86,7 @@ export function EventInspectorPanel({ event, sessionId = event.session_id, clien
   }, [loadRaw, tab]);
 
   return <section className={`asv-inspector-panel${className ? ` ${className}` : ''}`}>
-    <div className="asv-inspector-tabs"><Tabs items={[{ id: 'overview', label: 'Overview' }, { id: 'payload', label: 'Payload & Diff' }, { id: 'raw', label: 'Raw JSON' }]} value={tab} onChange={setTab} /></div>
+    <div className="asv-inspector-tabs"><Tabs items={[{ id: 'overview', label: 'Overview' }, { id: 'payload', label: 'Payload' }, { id: 'raw', label: 'Raw JSON' }]} value={tab} onChange={setTab} /></div>
     {tab === 'overview' ? <div className="asv-inspector-overview">
       <dl><dt>Event</dt><dd>{event.id}</dd><dt>Actor</dt><dd>{event.actor}</dd><dt>Kind</dt><dd>{event.kind}</dd><dt>Status</dt><dd>{event.status}</dd><dt>Compatibility</dt><dd>{event.compatibility}{event.compatibility_reason ? ` · ${event.compatibility_reason}` : ''}</dd><dt>Source</dt><dd>{event.source.file}:{event.source.line} · {event.source.byte_offset}</dd><dt>Extensions</dt><dd>{isObject(event.extensions) && Object.keys(event.extensions).length > 0 ? Object.keys(event.extensions).join(', ') : 'None'}</dd></dl>
       <p className="asv-inspector-summary">{event.summary}</p>

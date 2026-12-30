@@ -5,7 +5,7 @@
 .session-sidebar-body { display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .session-sidebar-controls { display: flex; flex-direction: column; gap: var(--asv-space-2); padding: var(--asv-space-2); border-bottom: var(--asv-border-width) solid var(--asv-border-subtle); }
 .session-sidebar-controls .asv-tabs { width: 100%; }
-.session-sidebar-controls .asv-tab { flex: 1; min-width: 0; padding-inline: var(--asv-space-1); }
+.session-sidebar-controls .asv-tab { flex: 1; min-width: 0; padding-inline: var(--asv-space-0-5); font-size: var(--asv-text-xs); }
 .session-compatibility-filters { display: flex; flex-wrap: wrap; gap: var(--asv-space-1); }
 .session-compatibility-filters .asv-button { font-size: var(--asv-text-xs); }
 .session-indexing { display: flex; align-items: center; gap: var(--asv-space-1); min-height: 24px; padding: 0 var(--asv-space-2); color: var(--asv-status-info); background: var(--asv-status-info-soft); font-size: var(--asv-text-xs); }

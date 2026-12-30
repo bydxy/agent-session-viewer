@@ -178,7 +178,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
   const [viewportWidth, setViewportWidth] = useState(detectViewportWidth);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(() => detectViewportWidth() >= 960);
   const [view, setView] = useState<WorkspaceView>('timeline');
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<CanonicalEvent | null>(null);
@@ -238,27 +238,41 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
   const activeClient = client ?? fallbackClient;
 
   const detailQuery = useSessionDetail(activeClient, client && detailParams ? detailParams : null);
+  const loadStats = useCallback(
+    (signal: AbortSignal) => activeClient.getStatsOverview(signal),
+    [activeClient],
+  );
   const statsQuery = useAsyncQuery<StatsOverview>(
-    (signal) => activeClient.getStatsOverview(signal),
+    loadStats,
     { enabled: client !== null, dependencies: [activeClient, refreshToken] },
   );
 
   const { refetch: refetchDetail } = detailQuery;
   const { refetch: refetchStats } = statsQuery;
+  const selectedSessionIdRef = useRef<string | null>(selectedSessionId);
+  selectedSessionIdRef.current = selectedSessionId;
 
   useEffect(() => {
     if (!client) return;
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void client.subscribeArchiveUpdates((batch) => {
       if (batch.added_sessions > 0 || batch.new_events > 0 || batch.updated_session_ids.length > 0) {
         refetchStats();
-        if (selectedSessionId && batch.updated_session_ids.includes(selectedSessionId)) {
+        const currentId = selectedSessionIdRef.current;
+        if (currentId && (batch.updated_session_ids.includes(currentId) || batch.new_events > 0)) {
           refetchDetail();
         }
       }
-    }).then((cleanup) => { unlisten = cleanup; }).catch(() => undefined);
-    return () => unlisten?.();
-  }, [client, refetchDetail, refetchStats, selectedSessionId]);
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [client, refetchDetail, refetchStats]);
 
   const activeSession = useMemo(() => {
     const fromDetail = detailQuery.data?.summary;
@@ -273,14 +287,40 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
     setSidebarDrawerOpen(false);
   }, []);
 
+  const loadedDetailEventCountRef = useRef<number | undefined>(undefined);
+  loadedDetailEventCountRef.current = detailQuery.data?.total_events;
+
   const handleSessionsLoaded = useCallback((loaded: SessionSummary[], state: AppStateDto) => {
     setKnownSessions(loaded);
     setAppState(state);
+    const activeId = selectedSessionIdRef.current;
+    if (activeId) {
+      const updated = loaded.find((item) => item.id === activeId);
+      if (updated && loadedDetailEventCountRef.current !== undefined && updated.event_count !== loadedDetailEventCountRef.current) {
+        refetchDetail();
+      }
+    }
     setSelectedSessionId((current) => {
       if (current && loaded.some((item) => item.id === current)) return current;
       return loaded[0]?.id ?? null;
     });
-  }, []);
+  }, [refetchDetail]);
+
+  useEffect(() => {
+    if (!client || !compactWindow) return;
+    const controller = new AbortController();
+    void Promise.all([
+      client.getAppState(controller.signal),
+      client.listSessions({ limit: 200 }, controller.signal),
+    ])
+      .then(([state, result]) => {
+        if (!controller.signal.aborted) {
+          handleSessionsLoaded(result.sessions, state);
+        }
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [client, compactWindow, handleSessionsLoaded, refreshToken]);
 
   const handleRefresh = useCallback(() => {
     if (!client) return;
@@ -463,6 +503,10 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
                     setInspectorOpen(true);
                   }}
                 />
+              ) : !appState ? (
+                <section className="asv-empty-center">
+                  <p>Loading sessions…</p>
+                </section>
               ) : (
                 <section className="asv-empty-center">
                   <h2>Select a Codex session</h2>

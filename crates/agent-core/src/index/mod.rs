@@ -486,7 +486,7 @@ impl IndexStore {
                  FROM sessions
                  WHERE (?1 IS NULL OR id LIKE ?2 OR title LIKE ?2 OR cwd_display LIKE ?2)
                    AND (?3 IS NULL OR status = ?3)
-                 ORDER BY COALESCE(updated_at, started_at, id) DESC, id
+                 ORDER BY (COALESCE(updated_at, started_at) IS NOT NULL) DESC, COALESCE(updated_at, started_at) DESC, id ASC
                  LIMIT ?4 OFFSET ?5",
             )
             .map_err(db_error)?;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, List, Sidebar, Tabs, Tooltip } from '@asv/ui';
+import { Button, Input, List, Sidebar, Tabs } from '@asv/ui';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { AppStateDto, CompatibilityStatus, SessionStatus, SessionSummary } from '../../types';
 import type { SessionViewerClient } from '../../services/client';
@@ -20,7 +20,7 @@ export interface SessionSidebarProps {
 type StatusFilter = 'all' | SessionStatus;
 type CompatibilityFilter = 'all' | 'degraded' | 'parse-error';
 
-const statusLabels: Record<StatusFilter, string> = { all: 'All', active: 'Active', error: 'Error', completed: 'Completed', unknown: 'Unknown' };
+const statusLabels: Record<StatusFilter, string> = { all: 'All', active: 'Active', error: 'Error', completed: 'Done', unknown: 'Unknown' };
 const statusForSidebar = (status: SessionStatus): 'neutral' | 'running' | 'success' | 'error' => status === 'active' ? 'running' : status === 'completed' ? 'success' : status === 'error' ? 'error' : 'neutral';
 const compatibilityLabel = (compatibility: CompatibilityStatus): string => compatibility === 'parse-error' ? 'Parse error' : compatibility;
 const isDegraded = (compatibility: CompatibilityStatus): boolean => compatibility === 'partial' || compatibility === 'unknown' || compatibility === 'parse-error' || compatibility === 'unsupported';
@@ -96,11 +96,18 @@ export function SessionSidebar({
   useEffect(() => { void load(); return () => requestRef.current?.abort(); }, [load, retryToken, refreshToken]);
 
   useEffect(() => {
+    let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void client.subscribeArchiveUpdates((batch) => {
       if (batch.added_sessions > 0 || batch.updated_session_ids.length > 0 || batch.new_events > 0) void load();
-    }).then((cleanup) => { unsubscribe = cleanup; }).catch(() => undefined);
-    return () => unsubscribe?.();
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unsubscribe = cleanup;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
   }, [client, load]);
 
   const filtered = useMemo(() => filterSessions(sessions, query, status, compatibility), [sessions, query, status, compatibility]);
@@ -131,10 +138,10 @@ export function SessionSidebar({
             const current = filtered[virtualRow.index];
             if (!current) return null;
             return <div key={current.id} className="session-virtual-row" style={{ transform: `translateY(${virtualRow.start}px)` }}>
-              <Tooltip content={<span>{current.cwd_display}<br />{current.source_file}</span>}><button type="button" className={`session-row${current.id === selectedSessionId ? ' is-selected' : ''}`} role="listitem" onClick={() => onSelectSession?.(current.id)} aria-label={`${current.title} ${statusLabels[current.status]}`}>
+              <button type="button" title={`${current.cwd_display}\n${current.source_file}`} className={`session-row${current.id === selectedSessionId ? ' is-selected' : ''}`} role="listitem" onClick={() => onSelectSession?.(current.id)} aria-label={`${current.title} ${statusLabels[current.status]}`}>
                 <span className={`session-status-dot is-${statusForSidebar(current.status)}`} aria-hidden="true">{current.status === 'error' ? '×' : ''}</span>
-                <span className="session-row-copy"><strong>{current.title}</strong><span className="session-row-meta"><span className="session-status-badge">{statusLabels[current.status]}</span>{isDegraded(current.compatibility) ? <span className="session-compatibility-badge">{compatibilityLabel(current.compatibility)}</span> : null}</span><small>{current.event_count} events · {formatUpdated(current.updated_at)}</small></span>
-              </button></Tooltip>
+                <span className="session-row-copy"><strong>{current.title}</strong><span className="session-row-meta"><span className="session-status-badge">{statusLabels[current.status]}</span>{isDegraded(current.compatibility) ? <span className="session-compatibility-badge">{compatibilityLabel(current.compatibility)}</span> : null}</span><small>{current.event_count} events · {formatUpdated(current.updated_at ?? current.started_at)}</small></span>
+              </button>
             </div>;
           })}
         </div>

@@ -13,7 +13,7 @@ export interface AppPreferences {
 
 export const APP_PREFERENCES_STORAGE_KEY = 'asv.preferences';
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
-  theme: 'system', reducedMotion: false, uiScale: 100, sidebarWidth: 260, inspectorWidth: 320, followTail: true,
+  theme: 'system', reducedMotion: false, uiScale: 100, sidebarWidth: 280, inspectorWidth: 320, followTail: true,
 };
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, Math.round(value)));

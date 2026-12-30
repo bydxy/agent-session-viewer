@@ -270,10 +270,20 @@ html.mac .asv-app-toolbar {
 }
 
 @media (max-width: 959px) {
+  .asv-app-toolbar {
+    gap: var(--asv-space-1);
+    padding-inline: var(--asv-space-2);
+  }
+  .asv-toolbar-left,
+  .asv-toolbar-right {
+    gap: var(--asv-space-1);
+  }
   .asv-center-inner {
     padding: var(--asv-space-3) var(--asv-space-4);
   }
-  .asv-toolbar-breadcrumb {
+  .asv-brand-title,
+  .asv-toolbar-breadcrumb,
+  .asv-shortcut-hint {
     display: none;
   }
 }

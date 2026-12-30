@@ -38,3 +38,5 @@ Thumbs.db
 # Isolated agent worktrees and local scratch
 .worktrees/
 Cargo.lock.bak
+playwright-report/
+test-results/

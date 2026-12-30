@@ -412,3 +412,41 @@ fn fts_search_handles_underscores_hyphens_and_fts_operators_without_phrase_error
         .expect("hyphenated search must not raise phrase error");
     assert_eq!(hyphen_hits.len(), 1);
 }
+
+#[test]
+fn list_sessions_ranks_timestamped_sessions_above_missing_timestamps() {
+    let mut store = IndexStore::open_in_memory("parser-test-v1").expect("open index");
+    let mut null_session = summary("z-null-session", "sessions/null.jsonl", 1);
+    null_session.started_at = None;
+    null_session.updated_at = None;
+    store
+        .upsert_file_batch(
+            &state("file-null", 10, 1),
+            &null_session,
+            &[event("z-null-session", "evt-n", 0, 0, "null time")],
+            &[],
+            &[],
+        )
+        .expect("index null timestamp session");
+
+    let mut dated_session = summary("a-dated-session", "sessions/dated.jsonl", 1);
+    dated_session.source_file = "sessions/dated.jsonl".to_owned();
+    dated_session.started_at = Some("2026-05-01T09:00:00Z".to_owned());
+    dated_session.updated_at = Some("2026-05-01T09:05:00Z".to_owned());
+    store
+        .upsert_file_batch(
+            &state("file-dated", 10, 1),
+            &dated_session,
+            &[event("a-dated-session", "evt-d", 0, 0, "dated")],
+            &[],
+            &[],
+        )
+        .expect("index dated session");
+
+    let listed = store
+        .list_sessions(None, None, 10, 0)
+        .expect("list sessions");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, "a-dated-session");
+    assert_eq!(listed[1].id, "z-null-session");
+}

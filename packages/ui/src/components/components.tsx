@@ -91,12 +91,12 @@ export function Dropdown({ items, value, onSelect, open = true, onClose, up = fa
   </div>;
 }
 
-export interface SelectProps { items: DropdownItem[]; value?: string; onChange?: (id: string) => void; placeholder?: string; disabled?: boolean; compact?: boolean; className?: string; }
-export function Select({ items, value, onChange, placeholder = 'Select', disabled = false, compact = false, className }: SelectProps): React.JSX.Element {
+export interface SelectProps { items: DropdownItem[]; value?: string; onChange?: (id: string) => void; placeholder?: string; disabled?: boolean; compact?: boolean; className?: string; 'aria-label'?: string; }
+export function Select({ items, value, onChange, placeholder = 'Select', disabled = false, compact = false, className, 'aria-label': ariaLabel }: SelectProps): React.JSX.Element {
   const [open, setOpen] = useState(false); const [up, setUp] = useState(false); const trigger = useRef<HTMLButtonElement>(null); const selected = items.find((item) => item.id === value);
   useEffect(() => { if (!open || !trigger.current) return; const rect = trigger.current.getBoundingClientRect(); const below = window.innerHeight - rect.bottom; setUp(below < 360 && rect.top > below); }, [open]);
   return <div className={cx('asv-select', compact && 'is-compact', className)}>
-    <button ref={trigger} type="button" className="asv-select-trigger" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen((current) => !current)} onKeyDown={(event) => { if (event.key === 'Escape') { setOpen(false); trigger.current?.focus(); } }}><span>{selected?.label ?? placeholder}</span><Icon name="chevron" size={12} /></button>
+    <button ref={trigger} type="button" className="asv-select-trigger" aria-label={ariaLabel} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen((current) => !current)} onKeyDown={(event) => { if (event.key === 'Escape') { setOpen(false); trigger.current?.focus(); } }}><span>{selected?.label ?? placeholder}</span><Icon name="chevron" size={12} /></button>
     {open ? <Dropdown items={items} value={value} up={up} onSelect={(item) => { onChange?.(item.id); setOpen(false); trigger.current?.focus(); }} onClose={() => { setOpen(false); trigger.current?.focus(); }} /> : null}
   </div>;
 }

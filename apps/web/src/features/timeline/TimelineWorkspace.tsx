@@ -62,9 +62,9 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
   const summary = summaryProp ?? session;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [followTail, setFollowTail] = useState(true);
-  const [atBottom, setAtBottom] = useState(true);
   const [newEventCount, setNewEventCount] = useState(0);
   const previousCount = useRef(events.length);
+  const suppressAutoPauseUntil = useRef(0);
   const [selectedEvent, setSelectedEvent] = useState<CanonicalEvent | null>(null);
   const [errorIndex, setErrorIndex] = useState(0);
   const [context, setContext] = useState<{ x: number; y: number; event: CanonicalEvent } | null>(null);
@@ -82,12 +82,13 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
   const updateScrollState = (): void => {
     const element = scrollRef.current;
     if (!element) return;
+    if (performance.now() < suppressAutoPauseUntil.current) return;
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
     const nextAtBottom = distance <= 24;
-    setAtBottom(nextAtBottom);
     if (!nextAtBottom && followTail) {
       setFollowTail(false);
-      setNewEventCount((count) => Math.max(1, count));
+    } else if (nextAtBottom) {
+      setNewEventCount(0);
     }
   };
 
@@ -98,18 +99,22 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
     }
     const added = events.length - previousCount.current;
     previousCount.current = events.length;
-    if (followTail && atBottom) {
-      virtualizer.scrollToIndex(events.length - 1, { align: 'end', behavior: 'smooth' });
+    if (followTail) {
+      suppressAutoPauseUntil.current = performance.now() + 250;
+      virtualizer.scrollToIndex(events.length - 1, { align: 'end', behavior: 'auto' });
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
       setNewEventCount(0);
     } else {
       setNewEventCount((count) => count + added);
     }
-  }, [atBottom, events.length, followTail, virtualizer]);
+  }, [events.length, followTail, virtualizer]);
 
   const jumpToBottom = (): void => {
     if (events.length === 0) return;
     setFollowTail(true);
     setNewEventCount(0);
+    suppressAutoPauseUntil.current = performance.now() + 250;
     virtualizer.scrollToIndex(events.length - 1, { align: 'end', behavior: 'smooth' });
   };
 

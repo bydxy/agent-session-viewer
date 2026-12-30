@@ -20,6 +20,8 @@ export const useAsyncQuery = <T>(
   options: UseAsyncQueryOptions<T> = {},
 ): UseAsyncQueryResult<T> => {
   const sequencer = useRef(new RequestSequencer()).current;
+  const loaderRef = useRef(loader);
+  loaderRef.current = loader;
   const [data, setData] = useState<T | undefined>(options.initialData);
   const [error, setError] = useState<unknown>(undefined);
   const [loading, setLoading] = useState(options.enabled !== false);
@@ -37,7 +39,7 @@ export const useAsyncQuery = <T>(
     const { sequence, signal } = sequencer.begin();
     setLoading(true);
     setError(undefined);
-    void loader(signal).then((result) => {
+    void loaderRef.current(signal).then((result) => {
       if (!sequencer.isCurrent(sequence)) return;
       setData(result);
     }).catch((reason: unknown) => {
@@ -49,7 +51,7 @@ export const useAsyncQuery = <T>(
     return () => sequencer.cancel();
     // The caller controls query identity through dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, loader, refreshToken, ...dependencies]);
+  }, [enabled, refreshToken, ...dependencies]);
 
   return { data, error, loading, refetch };
 };

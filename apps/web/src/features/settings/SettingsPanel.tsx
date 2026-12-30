@@ -43,8 +43,8 @@ export function SettingsPanel({ preferences, diagnostics, codexHomeDisplay, clie
   return <section className="asv-settings" aria-label="Settings panel">
     <Tabs items={[{ id: 'general', label: 'General' }, { id: 'diagnostics', label: 'Diagnostics' }]} value={tab} onChange={setTab} />
     {tab === 'general' ? <div className="asv-settings-content">
-      <label className="asv-settings-field"><span>Theme</span><Select items={themeItems} value={preferences.theme} onChange={(value) => setTheme?.(value as ThemeMode)} /></label>
-      <label className="asv-settings-field"><span>UI scale</span><Select items={scaleItems} value={String(preferences.uiScale)} onChange={(value) => setUiScale?.(Number(value))} /></label>
+      <div className="asv-settings-field"><span>Theme</span><Select aria-label="Theme" items={themeItems} value={preferences.theme} onChange={(value) => setTheme?.(value as ThemeMode)} /></div>
+      <div className="asv-settings-field"><span>UI scale</span><Select aria-label="UI scale" items={scaleItems} value={String(preferences.uiScale)} onChange={(value) => setUiScale?.(Number(value))} /></div>
       <div className="asv-settings-row"><Switch label="Reduced motion" checked={preferences.reducedMotion} onChange={(value) => setReducedMotionPreference?.(value)} /><small>Shorten transitions and disable nonessential motion.</small></div>
       <div className="asv-settings-row"><Switch label="Follow tail by default" checked={preferences.followTail} onChange={(value) => setFollowTail?.(value)} /><small>Keep the timeline at the newest event while reading live updates.</small></div>
       <div className="asv-settings-group"><h3>Codex directory</h3><div className="asv-settings-directory"><Input aria-label="CODEX_HOME directory" value={home ?? 'Not selected'} readOnly /><Button onClick={() => { void selectDirectory(); }} loading={busy === 'directory'}>Change Directory</Button></div><p className="asv-settings-help">The source directory is read-only. Session data is indexed locally.</p><Button variant="secondary" onClick={() => { void rebuild(); }} loading={busy === 'index'}>Rebuild Index</Button></div>
