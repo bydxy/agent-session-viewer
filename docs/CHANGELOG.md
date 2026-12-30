@@ -7,6 +7,7 @@
 ## [Unreleased]
 
 ### Added
+- `T-202`：建立 `fixtures/sanitized/` 脱敏 Codex 测试样例集（含基础回合、工具调用、子智能体、Zstd 压缩、空文件/半行/损坏行/未知事件、脱敏回归样例、`state_5.sqlite` 样例及确定性 10k/100k 压测脚本）。
 - `T-201`：建立 Rust Workspace（`crates/agent-core`、`crates/agent-cli`），冻结核心数据结构（`CanonicalEvent`、`SourceLocation`、`CompatibilityStatus`、`EventStatus`、`SessionSummary`、`SessionDetailPage`、`SearchHit`、`AppDiagnostics`、`ExportPreview`、`StatsOverview`、`SessionSourceAdapter`、`CoreError`）并通过严格静态门禁与单元测试。
 - 完成阶段 1 全套工程与设计系统规范基线（`AGENTS.md`、`GEMINI.md`、`ARCHITECTURE.md`、`CODE_STANDARDS.md`、`DESIGN_SYSTEM.md`、`DESIGN_TOKENS.md`、`UI_COMPONENTS.md`、`UX_GUIDELINES.md`、`PERFORMANCE.md`、`SECURITY.md`、`TESTING.md`、`AGENT_WORKFLOW.md`、`DEVELOPMENT.md`、`DECISIONS.md`、`ROADMAP.md`）。
 - 升级仓库静态守卫 [scripts/check-repository.mjs](../scripts/check-repository.mjs) 与 CI 检查流水线 [.github/workflows/ci.yml](../.github/workflows/ci.yml)。
