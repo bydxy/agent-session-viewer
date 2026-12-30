@@ -10,6 +10,11 @@ export interface SessionSidebarProps {
   selectedSessionId?: string;
   onSelectSession?: (sessionId: string) => void;
   width?: number;
+  onWidthChange?: (width: number) => void;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
+  refreshToken?: number;
+  onSessionsLoaded?: (sessions: SessionSummary[], state: AppStateDto) => void;
 }
 
 type StatusFilter = 'all' | SessionStatus;
@@ -44,7 +49,17 @@ const loadAllSessions = async (client: SessionViewerClient, signal: AbortSignal)
   return result;
 };
 
-export function SessionSidebar({ client, selectedSessionId, onSelectSession, width = 260 }: SessionSidebarProps): React.JSX.Element {
+export function SessionSidebar({
+  client,
+  selectedSessionId,
+  onSelectSession,
+  width = 260,
+  onWidthChange,
+  collapsed: collapsedProp,
+  onCollapsedChange,
+  refreshToken = 0,
+  onSessionsLoaded,
+}: SessionSidebarProps): React.JSX.Element {
   const [appState, setAppState] = useState<AppStateDto | undefined>();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [query, setQuery] = useState('');
@@ -53,7 +68,8 @@ export function SessionSidebar({ client, selectedSessionId, onSelectSession, wid
   const [error, setError] = useState<unknown>();
   const [loading, setLoading] = useState(true);
   const [retryToken, setRetryToken] = useState(0);
-  const [collapsed, setCollapsed] = useState(false);
+  const [innerCollapsed, setInnerCollapsed] = useState(false);
+  const collapsed = collapsedProp ?? innerCollapsed;
   const requestRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -68,15 +84,16 @@ export function SessionSidebar({ client, selectedSessionId, onSelectSession, wid
       if (controller.signal.aborted) return;
       setAppState(state);
       setSessions(loaded);
+      onSessionsLoaded?.(loaded, state);
       if (state.diagnostics.last_error) setError(new Error(state.diagnostics.last_error));
     } catch (reason: unknown) {
       if (!controller.signal.aborted) setError(reason);
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [client]);
+  }, [client, onSessionsLoaded]);
 
-  useEffect(() => { void load(); return () => requestRef.current?.abort(); }, [load, retryToken]);
+  useEffect(() => { void load(); return () => requestRef.current?.abort(); }, [load, retryToken, refreshToken]);
 
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
@@ -127,5 +144,11 @@ export function SessionSidebar({ client, selectedSessionId, onSelectSession, wid
     <div className="session-sidebar-footer-row"><span className="session-read-only"><span aria-hidden="true">●</span> Read-Only</span><Button size="sm" variant="ghost" onClick={() => { void client.rebuildIndex(); }}>Rebuild Index</Button></div>
   </div>;
 
-  return <Sidebar items={[]} width={width} collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)} footer={footer} className="session-sidebar" />;
+  const handleToggle = (): void => {
+    const next = !collapsed;
+    if (collapsedProp === undefined) setInnerCollapsed(next);
+    onCollapsedChange?.(next);
+  };
+
+  return <Sidebar items={[]} width={width} {...(onWidthChange ? { onWidthChange } : {})} collapsed={collapsed} onToggle={handleToggle} footer={footer} className="session-sidebar" />;
 }
