@@ -10,11 +10,12 @@ use serde_json::Value;
 
 use crate::error::{safe_path_display, CoreError};
 use crate::model::{
-    AppDiagnostics, CanonicalEvent, CompatibilityStatus, EventStatus, SearchHit, SessionDetailPage,
-    SessionStatus, SessionSummary, SourceLocation, SubagentLink,
+    AppDiagnostics, CanonicalEvent, CompatibilityStatus, EventStatus, ModelUsageStat, SearchHit,
+    SessionDetailPage, SessionStatus, SessionSummary, SourceLocation, StatsOverview, SubagentLink,
+    ToolUsageStat,
 };
 
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
 
 /// Persistent byte-offset state for one source rollout file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +199,8 @@ impl IndexStore {
                 raw_json TEXT NOT NULL
             );
             CREATE INDEX events_session_ordinal ON events(session_id, ordinal);
+            CREATE INDEX events_tool_status ON events(tool_name, status, compatibility);
+            CREATE INDEX sessions_source_file ON sessions(source_file);
             CREATE TABLE subagents (
                 session_id TEXT NOT NULL,
                 parent_session_id TEXT NOT NULL,
@@ -277,12 +280,30 @@ impl IndexStore {
         subagents: &[SubagentLink],
         fts_terms: &[(String, String)],
     ) -> Result<(), CoreError> {
-        let old = self.get_file_state(&state.file_key)?;
-        let replace = old.as_ref().is_some_and(|previous| {
-            state.byte_offset < previous.byte_offset
-                || state.size_bytes < previous.size_bytes
-                || state.parser_version != previous.parser_version
-        });
+        self.upsert_file_batch_with_mode(state, summary, events, subagents, fts_terms, None)
+    }
+
+    /// Insert one parsed file batch atomically with an optional override for replacing prior rows.
+    pub fn upsert_file_batch_with_mode(
+        &mut self,
+        state: &IndexedFileState,
+        summary: &SessionSummary,
+        events: &[CanonicalEvent],
+        subagents: &[SubagentLink],
+        fts_terms: &[(String, String)],
+        replace_existing: Option<bool>,
+    ) -> Result<(), CoreError> {
+        let replace = match replace_existing {
+            Some(flag) => flag,
+            None => {
+                let old = self.get_file_state(&state.file_key)?;
+                old.as_ref().is_some_and(|previous| {
+                    state.byte_offset < previous.byte_offset
+                        || state.size_bytes < previous.size_bytes
+                        || state.parser_version != previous.parser_version
+                })
+            }
+        };
         let tx = self.conn.transaction().map_err(db_error)?;
         if replace {
             tx.execute(
@@ -329,30 +350,75 @@ impl IndexStore {
         for (event_id, terms) in fts_terms {
             custom.insert(event_id.as_str(), terms.as_str());
         }
-        for event in events {
-            Self::remove_fts_for_event(&tx, &event.id)?;
-            Self::insert_event(&tx, event)?;
-            let rowid: i64 = tx
-                .query_row(
-                    "SELECT rowid FROM events WHERE id = ?1",
-                    params![event.id],
-                    |row| row.get(0),
+        {
+            let mut find_rowid_stmt = tx
+                .prepare_cached("SELECT rowid FROM events WHERE id = ?1")
+                .map_err(db_error)?;
+            let mut delete_fts_stmt = tx
+                .prepare_cached("DELETE FROM events_fts WHERE rowid = ?1")
+                .map_err(db_error)?;
+            let mut insert_event_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO events(id,session_id,ordinal,turn_id,timestamp,kind,record_type,payload_type,actor,status,tool_name,summary,line,byte_offset,compatibility,compatibility_reason,data_json,extensions_json,raw_json)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
+                     ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,ordinal=excluded.ordinal,turn_id=excluded.turn_id,timestamp=excluded.timestamp,kind=excluded.kind,record_type=excluded.record_type,payload_type=excluded.payload_type,actor=excluded.actor,status=excluded.status,tool_name=excluded.tool_name,summary=excluded.summary,line=excluded.line,byte_offset=excluded.byte_offset,compatibility=excluded.compatibility,compatibility_reason=excluded.compatibility_reason,data_json=excluded.data_json,extensions_json=excluded.extensions_json,raw_json=excluded.raw_json
+                     RETURNING rowid",
                 )
                 .map_err(db_error)?;
-            let supplied = custom.remove(event.id.as_str()).unwrap_or_default();
-            let text = format!(
-                "{} {} {} {} {supplied}",
-                event.kind,
-                event.tool_name.as_deref().unwrap_or_default(),
-                event.actor,
-                event.summary
-            );
-            let terms = tokenize_for_fts(&text);
-            tx.execute(
-                "INSERT INTO events_fts(rowid,event_id,terms) VALUES(?1,?2,?3)",
-                params![rowid, event.id, terms],
-            )
-            .map_err(db_error)?;
+            let mut insert_fts_stmt = tx
+                .prepare_cached("INSERT INTO events_fts(rowid,event_id,terms) VALUES(?1,?2,?3)")
+                .map_err(db_error)?;
+            for event in events {
+                let existing_rowid: Option<i64> = find_rowid_stmt
+                    .query_row(params![event.id], |row| row.get(0))
+                    .optional()
+                    .map_err(db_error)?;
+                if let Some(rowid) = existing_rowid {
+                    delete_fts_stmt.execute(params![rowid]).map_err(db_error)?;
+                }
+                let data_json = serde_json::to_string(&event.data).map_err(CoreError::json)?;
+                let extensions_json =
+                    serde_json::to_string(&event.extensions).map_err(CoreError::json)?;
+                let raw_json = serde_json::to_string(&event.raw).map_err(CoreError::json)?;
+                let rowid: i64 = insert_event_stmt
+                    .query_row(
+                        params![
+                            event.id,
+                            event.session_id,
+                            to_i64(event.ordinal)?,
+                            event.turn_id,
+                            event.timestamp,
+                            event.kind,
+                            event.record_type,
+                            event.payload_type,
+                            event.actor,
+                            event_status_text(event.status),
+                            event.tool_name,
+                            event.summary,
+                            to_i64(event.source.line)?,
+                            to_i64(event.source.byte_offset)?,
+                            compatibility_text(event.compatibility),
+                            event.compatibility_reason,
+                            data_json,
+                            extensions_json,
+                            raw_json,
+                        ],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                let supplied = custom.remove(event.id.as_str()).unwrap_or_default();
+                let text = format!(
+                    "{} {} {} {} {supplied}",
+                    event.kind,
+                    event.tool_name.as_deref().unwrap_or_default(),
+                    event.actor,
+                    event.summary
+                );
+                let terms = tokenize_for_fts(&text);
+                insert_fts_stmt
+                    .execute(params![rowid, event.id, terms])
+                    .map_err(db_error)?;
+            }
         }
         for (event_id, supplied) in custom {
             if let Some((rowid, kind, tool_name, actor, summary)) = tx
@@ -416,56 +482,6 @@ impl IndexStore {
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)
-    }
-
-    fn remove_fts_for_event(tx: &Transaction<'_>, event_id: &str) -> Result<(), CoreError> {
-        let existing_rowid: Option<i64> = tx
-            .query_row(
-                "SELECT rowid FROM events WHERE id = ?1",
-                params![event_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db_error)?;
-        if let Some(rowid) = existing_rowid {
-            tx.execute("DELETE FROM events_fts WHERE rowid = ?1", params![rowid])
-                .map_err(db_error)?;
-        }
-        Ok(())
-    }
-
-    fn insert_event(tx: &Transaction<'_>, event: &CanonicalEvent) -> Result<(), CoreError> {
-        let data_json = serde_json::to_string(&event.data).map_err(CoreError::json)?;
-        let extensions_json = serde_json::to_string(&event.extensions).map_err(CoreError::json)?;
-        let raw_json = serde_json::to_string(&event.raw).map_err(CoreError::json)?;
-        tx.execute(
-            "INSERT INTO events(id,session_id,ordinal,turn_id,timestamp,kind,record_type,payload_type,actor,status,tool_name,summary,line,byte_offset,compatibility,compatibility_reason,data_json,extensions_json,raw_json)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
-             ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,ordinal=excluded.ordinal,turn_id=excluded.turn_id,timestamp=excluded.timestamp,kind=excluded.kind,record_type=excluded.record_type,payload_type=excluded.payload_type,actor=excluded.actor,status=excluded.status,tool_name=excluded.tool_name,summary=excluded.summary,line=excluded.line,byte_offset=excluded.byte_offset,compatibility=excluded.compatibility,compatibility_reason=excluded.compatibility_reason,data_json=excluded.data_json,extensions_json=excluded.extensions_json,raw_json=excluded.raw_json",
-            params![
-                event.id,
-                event.session_id,
-                to_i64(event.ordinal)?,
-                event.turn_id,
-                event.timestamp,
-                event.kind,
-                event.record_type,
-                event.payload_type,
-                event.actor,
-                event_status_text(event.status),
-                event.tool_name,
-                event.summary,
-                to_i64(event.source.line)?,
-                to_i64(event.source.byte_offset)?,
-                compatibility_text(event.compatibility),
-                event.compatibility_reason,
-                data_json,
-                extensions_json,
-                raw_json,
-            ],
-        )
-        .map_err(db_error)?;
-        Ok(())
     }
 
     /// List session summaries with optional text and status filters.
@@ -546,9 +562,43 @@ impl IndexStore {
             )
             .map_err(db_error)?;
         let events = decode_events(rows)?;
+        let subagents = self.get_session_subagents(session_id)?;
+        let fetched = events.len() as u64;
+        Ok(Some(SessionDetailPage {
+            summary,
+            events,
+            total_events,
+            offset,
+            has_more: offset.saturating_add(fetched) < total_events,
+            subagents,
+        }))
+    }
+
+    /// Fetch one session's summary and sub-agent links without loading event payloads.
+    pub fn get_session_summary_by_source(
+        &self,
+        relative_path: &str,
+    ) -> Result<Option<(SessionSummary, Vec<SubagentLink>)>, CoreError> {
+        let summary = self
+            .conn
+            .query_row(
+                "SELECT id,title,cwd_display,model,status,started_at,updated_at,event_count,tool_calls,errors,token_total,token_input,token_output,source_file,compatibility FROM sessions WHERE source_file = ?1",
+                params![relative_path],
+                summary_from_row,
+            )
+            .optional()
+            .map_err(db_error)?;
+        let Some(summary) = summary else {
+            return Ok(None);
+        };
+        let subagents = self.get_session_subagents(&summary.id)?;
+        Ok(Some((summary, subagents)))
+    }
+
+    fn get_session_subagents(&self, session_id: &str) -> Result<Vec<SubagentLink>, CoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT session_id,parent_session_id,spawn_event_id,title,status FROM subagents WHERE parent_session_id = ?1 ORDER BY session_id")
+            .prepare_cached("SELECT session_id,parent_session_id,spawn_event_id,title,status FROM subagents WHERE parent_session_id = ?1 ORDER BY session_id")
             .map_err(db_error)?;
         let links = stmt
             .query_map(params![session_id], |row| {
@@ -562,16 +612,7 @@ impl IndexStore {
                 })
             })
             .map_err(db_error)?;
-        let subagents = links.collect::<Result<Vec<_>, _>>().map_err(db_error)?;
-        let fetched = events.len() as u64;
-        Ok(Some(SessionDetailPage {
-            summary,
-            events,
-            total_events,
-            offset,
-            has_more: offset.saturating_add(fetched) < total_events,
-            subagents,
-        }))
+        links.collect::<Result<Vec<_>, _>>().map_err(db_error)
     }
 
     /// Lazily decode only one event's raw JSON payload.
@@ -674,6 +715,117 @@ impl IndexStore {
             .map_err(db_error)?;
         let rows = stmt.query_map([], summary_from_row).map_err(db_error)?;
         collect_summaries(rows)
+    }
+
+    /// Aggregate archive-wide statistics directly inside SQLite without loading events into memory.
+    pub fn compute_stats_overview(&self) -> Result<StatsOverview, CoreError> {
+        let (total_sessions, token_input, token_output, token_total, unknown_token_sessions) = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*), SUM(token_input), SUM(token_output), SUM(token_total),
+                        COALESCE(SUM(CASE WHEN token_total IS NULL THEN 1 ELSE 0 END), 0)
+                 FROM sessions",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)? as u64,
+                        row.get::<_, Option<i64>>(1)?.map(|value| value as u64),
+                        row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
+                        row.get::<_, Option<i64>>(3)?.map(|value| value as u64),
+                        row.get::<_, i64>(4)? as u64,
+                    ))
+                },
+            )
+            .map_err(db_error)?;
+
+        let mut model_stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT CASE WHEN model IS NOT NULL AND TRIM(model) != '' THEN model ELSE 'unknown' END AS model_label,
+                        COUNT(*) AS sessions_count,
+                        SUM(token_input),
+                        SUM(token_output),
+                        SUM(token_total)
+                 FROM sessions
+                 GROUP BY model_label
+                 ORDER BY sessions_count DESC, model_label ASC",
+            )
+            .map_err(db_error)?;
+        let model_rows = model_stmt
+            .query_map([], |row| {
+                Ok(ModelUsageStat {
+                    model: row.get(0)?,
+                    sessions: row.get::<_, i64>(1)? as u64,
+                    token_input: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
+                    token_output: row.get::<_, Option<i64>>(3)?.map(|value| value as u64),
+                    token_total: row.get::<_, Option<i64>>(4)?.map(|value| value as u64),
+                })
+            })
+            .map_err(db_error)?;
+        let models = model_rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_error)?;
+
+        let total_events = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM events", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(db_error)? as u64;
+
+        let mut tool_stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT tool_name,
+                        COUNT(*) AS calls,
+                        COALESCE(SUM(CASE WHEN status = 'error' OR compatibility = 'parse-error' THEN 1 ELSE 0 END), 0) AS errors
+                 FROM events
+                 WHERE tool_name IS NOT NULL
+                 GROUP BY tool_name
+                 ORDER BY calls DESC, tool_name ASC",
+            )
+            .map_err(db_error)?;
+        let tool_rows = tool_stmt
+            .query_map([], |row| {
+                Ok(ToolUsageStat {
+                    tool_name: row.get(0)?,
+                    calls: row.get::<_, i64>(1)? as u64,
+                    errors: row.get::<_, i64>(2)? as u64,
+                })
+            })
+            .map_err(db_error)?;
+        let tools = tool_rows.collect::<Result<Vec<_>, _>>().map_err(db_error)?;
+
+        let total_errors = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(SUM(MAX(
+                    COALESCE(e.err_count, 0),
+                    CASE WHEN s.status = 'error' AND s.errors < 1 THEN 1 ELSE s.errors END
+                )), 0)
+                 FROM sessions s
+                 LEFT JOIN (
+                    SELECT session_id, COUNT(*) AS err_count
+                    FROM events
+                    WHERE status = 'error' OR compatibility = 'parse-error'
+                    GROUP BY session_id
+                 ) e ON e.session_id = s.id",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(db_error)? as u64;
+
+        Ok(StatsOverview {
+            total_sessions,
+            total_events,
+            total_errors,
+            token_input,
+            token_output,
+            token_total,
+            unknown_token_sessions,
+            models,
+            tools,
+        })
     }
 
     /// Return lightweight index health counters without scanning source files.

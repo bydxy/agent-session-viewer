@@ -12,7 +12,6 @@ use agent_core::index::IndexStore;
 use agent_core::model::{ArchiveUpdateBatch, ExportFormat, SessionStatus};
 use agent_core::parser::CODEX_PARSER_VERSION;
 use agent_core::redact::Redactor;
-use agent_core::stats::compute_stats_overview;
 use agent_core::watcher::{sync_codex_home_once, ArchiveWatcher, WatcherConfig};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
@@ -213,14 +212,7 @@ fn command_search(
 fn load_stats(config: &AppConfig) -> Result<agent_core::model::StatsOverview, CoreError> {
     config.sync()?;
     let store = config.open_store()?;
-    let sessions = store.all_session_summaries()?;
-    let mut events = Vec::new();
-    for session in &sessions {
-        if let Some(page) = store.get_session_detail(&session.id, 0, session.event_count)? {
-            events.extend(page.events);
-        }
-    }
-    Ok(compute_stats_overview(&sessions, &events))
+    store.compute_stats_overview()
 }
 
 fn command_stats(config: &AppConfig, json_output: bool) -> Result<(), CoreError> {

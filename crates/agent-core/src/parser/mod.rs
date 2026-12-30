@@ -95,6 +95,35 @@ pub fn parse_rollout_file(
     parse_internal(path, relative_file, None, 0, 0, 0, true)
 }
 
+/// Parse complete newline-terminated records after `start_byte_offset`, yielding bounded chunks.
+#[allow(clippy::too_many_arguments)]
+pub fn parse_rollout_incremental_chunked<F>(
+    path: &Path,
+    relative_file: &str,
+    initial_session_id: Option<&str>,
+    start_byte_offset: u64,
+    start_line: u64,
+    start_ordinal: u64,
+    allow_eof_without_newline: bool,
+    chunk_size: usize,
+    mut on_chunk: F,
+) -> Result<(), CoreError>
+where
+    F: FnMut(ParsedRolloutBatch) -> Result<(), CoreError>,
+{
+    parse_internal_chunked(
+        path,
+        relative_file,
+        initial_session_id,
+        start_byte_offset,
+        start_line,
+        start_ordinal,
+        allow_eof_without_newline,
+        chunk_size,
+        &mut on_chunk,
+    )
+}
+
 /// Parse complete newline-terminated records after `start_byte_offset`.
 /// A trailing partial line is returned in `pending_partial` and is not advanced.
 pub fn parse_rollout_incremental(
@@ -189,13 +218,43 @@ fn parse_internal(
     start_ordinal: u64,
     allow_eof_without_newline: bool,
 ) -> Result<ParsedRolloutBatch, CoreError> {
+    let mut final_batch = None;
+    parse_internal_chunked(
+        path,
+        relative_file,
+        initial_session_id,
+        start_byte_offset,
+        start_line,
+        start_ordinal,
+        allow_eof_without_newline,
+        usize::MAX,
+        &mut |batch| {
+            final_batch = Some(batch);
+            Ok(())
+        },
+    )?;
+    final_batch.ok_or_else(|| CoreError::invalid_argument("chunked rollout yielded no batch"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_internal_chunked(
+    path: &Path,
+    relative_file: &str,
+    initial_session_id: Option<&str>,
+    start_byte_offset: u64,
+    start_line: u64,
+    start_ordinal: u64,
+    allow_eof_without_newline: bool,
+    chunk_size: usize,
+    on_chunk: &mut dyn FnMut(ParsedRolloutBatch) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
     let compressed = path.extension().and_then(|e| e.to_str()) == Some("zst");
     if compressed {
         let file = File::open(path).map_err(|e| CoreError::io("open", path, e))?;
         let decoder = zstd::stream::Decoder::new(BufReader::new(file))
             .map_err(|e| CoreError::compression(e.to_string()))?;
         let reader = BufReader::new(decoder);
-        parse_reader(
+        parse_reader_chunked(
             reader,
             path,
             relative_file,
@@ -204,13 +263,15 @@ fn parse_internal(
             0,
             start_ordinal,
             allow_eof_without_newline,
+            chunk_size,
+            on_chunk,
         )
     } else {
         let mut file = File::open(path).map_err(|e| CoreError::io("open", path, e))?;
         file.seek(SeekFrom::Start(start_byte_offset))
             .map_err(|e| CoreError::io("seek", path, e))?;
         let reader = BufReader::new(file);
-        parse_reader(
+        parse_reader_chunked(
             reader,
             path,
             relative_file,
@@ -219,12 +280,14 @@ fn parse_internal(
             start_line,
             start_ordinal,
             allow_eof_without_newline,
+            chunk_size,
+            on_chunk,
         )
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn parse_reader<R: BufRead>(
+fn parse_reader_chunked<R: BufRead>(
     mut reader: R,
     path: &Path,
     relative_file: &str,
@@ -233,19 +296,22 @@ fn parse_reader<R: BufRead>(
     start_line: u64,
     start_ordinal: u64,
     allow_eof_without_newline: bool,
-) -> Result<ParsedRolloutBatch, CoreError> {
-    let mut events = Vec::new();
+    chunk_size: usize,
+    on_chunk: &mut dyn FnMut(ParsedRolloutBatch) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    let effective_chunk_size = chunk_size.max(1);
+    let mut events = Vec::with_capacity(effective_chunk_size.min(4096));
     let mut warnings = Vec::new();
     let mut subagents = Vec::new();
+    let fallback_session_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown-session")
+        .to_owned();
     let mut session_id = initial_session_id
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| {
-            path.file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown-session")
-                .to_owned()
-        });
+        .unwrap_or_else(|| fallback_session_id.clone());
     let mut title = String::new();
     let mut cwd = String::new();
     let mut model = None;
@@ -258,9 +324,87 @@ fn parse_reader<R: BufRead>(
     let mut token_usage_sum = TokenTotals::default();
     let mut token_count_sum = TokenTotals::default();
     let mut usage_records = 0_u64;
+    let mut total_events = 0_u64;
     let mut line_number = start_line;
     let mut pending_partial = None;
+    let mut emitted_any = false;
     let mut buffer = Vec::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_chunk_batch(
+        session_id: &str,
+        fallback_session_id: &str,
+        title: &str,
+        cwd: &str,
+        model: &Option<String>,
+        status: SessionStatus,
+        started_at: &Option<String>,
+        updated_at: &Option<String>,
+        total_events: u64,
+        tool_calls: u64,
+        errors: u64,
+        usage_records: u64,
+        token_usage_sum: TokenTotals,
+        token_count_sum: TokenTotals,
+        relative_file: &str,
+        compatibility: CompatibilityStatus,
+        events: Vec<CanonicalEvent>,
+        subagents: Vec<SubagentLink>,
+        byte_offset: u64,
+        line_number: u64,
+        pending_partial: Option<String>,
+        warnings: Vec<String>,
+    ) -> ParsedRolloutBatch {
+        let resolved_id = if session_id.is_empty() {
+            fallback_session_id.to_owned()
+        } else {
+            session_id.to_owned()
+        };
+        let resolved_title = if title.is_empty() {
+            resolved_id.clone()
+        } else {
+            title.to_owned()
+        };
+        let token_totals = if usage_records > 0 {
+            token_usage_sum
+        } else {
+            token_count_sum
+        };
+        let token_input = token_totals.input;
+        let token_output = token_totals.output;
+        let token_total = token_totals.total.or_else(|| {
+            token_input
+                .zip(token_output)
+                .map(|(input, output)| input.saturating_add(output))
+        });
+        let summary = SessionSummary {
+            id: resolved_id.clone(),
+            title: resolved_title,
+            cwd_display: cwd.to_owned(),
+            model: model.clone(),
+            status,
+            started_at: started_at.clone(),
+            updated_at: updated_at.clone(),
+            event_count: total_events,
+            tool_calls,
+            errors,
+            token_total,
+            token_input,
+            token_output,
+            source_file: relative_file.to_owned(),
+            compatibility,
+        };
+        ParsedRolloutBatch {
+            session_id: resolved_id,
+            summary,
+            events,
+            subagents,
+            next_byte_offset: byte_offset,
+            next_line_number: line_number,
+            pending_partial,
+            warnings,
+        }
+    }
 
     loop {
         let (count, has_newline, too_long) = read_bounded_line(&mut reader, &mut buffer)
@@ -275,7 +419,7 @@ fn parse_reader<R: BufRead>(
         let line_start = byte_offset;
         byte_offset = byte_offset.saturating_add(count as u64);
         line_number = line_number.saturating_add(1);
-        let ordinal = start_ordinal + events.len() as u64;
+        let ordinal = start_ordinal + total_events;
         let event = if too_long {
             warnings.push(format!("line {} exceeds maximum size", line_number));
             parse_error_event(
@@ -330,58 +474,68 @@ fn parse_reader<R: BufRead>(
             errors = errors.saturating_add(1);
         }
         events.push(event);
+        total_events = total_events.saturating_add(1);
         buffer.clear();
+
+        if events.len() >= effective_chunk_size {
+            let batch = build_chunk_batch(
+                &session_id,
+                &fallback_session_id,
+                &title,
+                &cwd,
+                &model,
+                status,
+                &started_at,
+                &updated_at,
+                total_events,
+                tool_calls,
+                errors,
+                usage_records,
+                token_usage_sum,
+                token_count_sum,
+                relative_file,
+                compatibility,
+                std::mem::take(&mut events),
+                subagents.clone(),
+                byte_offset,
+                line_number,
+                None,
+                std::mem::take(&mut warnings),
+            );
+            on_chunk(batch)?;
+            emitted_any = true;
+        }
     }
 
-    if session_id.is_empty() {
-        session_id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("unknown-session")
-            .to_owned();
+    if !events.is_empty() || !emitted_any || pending_partial.is_some() {
+        let batch = build_chunk_batch(
+            &session_id,
+            &fallback_session_id,
+            &title,
+            &cwd,
+            &model,
+            status,
+            &started_at,
+            &updated_at,
+            total_events,
+            tool_calls,
+            errors,
+            usage_records,
+            token_usage_sum,
+            token_count_sum,
+            relative_file,
+            compatibility,
+            events,
+            subagents,
+            byte_offset,
+            line_number,
+            pending_partial,
+            warnings,
+        );
+        on_chunk(batch)?;
     }
-    if title.is_empty() {
-        title = session_id.clone();
-    }
-    let token_totals = if usage_records > 0 {
-        token_usage_sum
-    } else {
-        token_count_sum
-    };
-    let token_input = token_totals.input;
-    let token_output = token_totals.output;
-    let token_total = token_totals.total.or_else(|| {
-        token_input
-            .zip(token_output)
-            .map(|(input, output)| input.saturating_add(output))
-    });
-    let summary = SessionSummary {
-        id: session_id.clone(),
-        title,
-        cwd_display: cwd,
-        model,
-        status,
-        started_at,
-        updated_at,
-        event_count: events.len() as u64,
-        tool_calls,
-        errors,
-        token_total,
-        token_input,
-        token_output,
-        source_file: relative_file.to_owned(),
-        compatibility,
-    };
-    Ok(ParsedRolloutBatch {
-        session_id,
-        summary,
-        events,
-        subagents,
-        next_byte_offset: byte_offset,
-        next_line_number: line_number,
-        pending_partial,
-        warnings,
-    })
+
+    Ok(())
 }
 
 fn read_bounded_line<R: BufRead>(

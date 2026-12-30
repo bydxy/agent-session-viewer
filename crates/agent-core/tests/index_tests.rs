@@ -450,3 +450,67 @@ fn list_sessions_ranks_timestamped_sessions_above_missing_timestamps() {
     assert_eq!(listed[0].id, "a-dated-session");
     assert_eq!(listed[1].id, "z-null-session");
 }
+
+#[test]
+fn compute_stats_overview_sql_matches_in_memory_aggregation() {
+    use agent_core::stats::compute_stats_overview;
+
+    let mut store = IndexStore::open_in_memory("parser-test-v1").expect("open index");
+
+    let mut s1 = summary("s1", "sessions/s1.jsonl", 2);
+    s1.model = Some("gpt-5".to_owned());
+    s1.token_input = Some(100);
+    s1.token_output = Some(50);
+    s1.token_total = Some(150);
+    s1.errors = 1;
+    let mut e1 = event("s1", "e1", 0, 0, "first tool");
+    e1.tool_name = Some("exec_command".to_owned());
+    e1.status = EventStatus::Success;
+    let mut e2 = event("s1", "e2", 1, 50, "failed tool");
+    e2.tool_name = Some("exec_command".to_owned());
+    e2.status = EventStatus::Error;
+    let link = SubagentLink {
+        session_id: "s2".to_owned(),
+        parent_session_id: "s1".to_owned(),
+        spawn_event_id: Some("e1".to_owned()),
+        title: Some("Child".to_owned()),
+        status: SessionStatus::Completed,
+    };
+    store
+        .upsert_file_batch(
+            &state("file-s1", 100, 2),
+            &s1,
+            &[e1.clone(), e2.clone()],
+            std::slice::from_ref(&link),
+            &[],
+        )
+        .expect("insert s1");
+
+    let mut s2 = summary("s2", "sessions/s2.jsonl", 1);
+    s2.model = None;
+    s2.status = SessionStatus::Error;
+    s2.errors = 0;
+    s2.token_input = None;
+    s2.token_output = None;
+    s2.token_total = None;
+    let mut e3 = event("s2", "e3", 0, 0, "parse failure");
+    e3.tool_name = None;
+    e3.status = EventStatus::Neutral;
+    e3.compatibility = CompatibilityStatus::ParseError;
+    let mut s2_state = state("file-s2", 40, 1);
+    s2_state.relative_path = "sessions/s2.jsonl".to_owned();
+    store
+        .upsert_file_batch(&s2_state, &s2, std::slice::from_ref(&e3), &[], &[])
+        .expect("insert s2");
+
+    let expected = compute_stats_overview(&[s1.clone(), s2], &[e1, e2, e3]);
+    let actual = store.compute_stats_overview().expect("sql stats");
+    assert_eq!(actual, expected);
+
+    let by_source = store
+        .get_session_summary_by_source("sessions/s1.jsonl")
+        .expect("lookup by source")
+        .expect("summary exists");
+    assert_eq!(by_source.0, s1);
+    assert_eq!(by_source.1, vec![link]);
+}

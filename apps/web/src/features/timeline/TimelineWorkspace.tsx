@@ -75,7 +75,7 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
     overscan: 8,
   });
   const virtualItems = virtualizer.getVirtualItems();
-  const visibleItems = virtualItems.length > 0 ? virtualItems : events.map((_, index) => ({ index, key: String(index), start: index * 92, size: 92, end: (index + 1) * 92 }));
+  const visibleItems = virtualItems.length > 0 ? virtualItems : events.slice(0, 60).map((_, index) => ({ index, key: String(index), start: index * 92, size: 92, end: (index + 1) * 92 }));
   const errors = useMemo(() => events.filter((item) => item.status === 'error' || item.compatibility === 'parse-error'), [events]);
   const toolCalls = useMemo(() => events.filter((item) => item.tool_name), [events]);
 

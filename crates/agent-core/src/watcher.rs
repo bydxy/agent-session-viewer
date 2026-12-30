@@ -11,14 +11,15 @@ use crate::discovery::{discover_sources, DiscoveredArtifact, SourceArtifactKind}
 use crate::error::CoreError;
 use crate::index::{IndexStore, IndexedFileState};
 use crate::model::{
-    ArchiveUpdateBatch, CompatibilityStatus, SessionDetailPage, SessionStatus, SessionSummary,
-    SubagentLink,
+    ArchiveUpdateBatch, CompatibilityStatus, SessionStatus, SessionSummary, SubagentLink,
 };
 use crate::parser::{
-    parse_rollout_file, parse_rollout_incremental_with_session, read_session_index_hints,
-    ParsedRolloutBatch, SessionIndexHint, CODEX_PARSER_VERSION,
+    parse_rollout_incremental_chunked, read_session_index_hints, ParsedRolloutBatch,
+    SessionIndexHint, CODEX_PARSER_VERSION,
 };
 use crate::redact::Redactor;
+
+const WATCHER_CHUNK_SIZE: usize = 1_000;
 
 /// Perform one read-only synchronization pass over a Codex home.
 pub fn sync_codex_home_once(
@@ -55,67 +56,79 @@ pub fn sync_codex_home_once(
 
         let existing = previous
             .as_ref()
-            .map(|_| session_for_source(store, &artifact.relative_path))
+            .map(|_| store.get_session_summary_by_source(&artifact.relative_path))
             .transpose()?
             .flatten();
-        let (parsed, replacing) = parse_artifact(&artifact, previous.as_ref(), existing.as_ref())?;
-        let session_id = parsed.session_id.clone();
-        let old_summary = existing.as_ref().map(|detail| &detail.summary);
-        let mut summary = merge_summary(
-            old_summary,
-            &parsed.summary,
-            parsed.events.len() as u64,
-            replacing,
-        );
-        apply_hint(&mut summary, hints.get(&session_id));
-        let redacted_summary = redactor.redact_summary(&summary).0;
-        let redacted_events = parsed
-            .events
-            .iter()
-            .map(|event| redactor.redact_event(event).0)
-            .collect::<Vec<_>>();
-        parse_errors += redacted_events
-            .iter()
-            .filter(|event| event.compatibility == CompatibilityStatus::ParseError)
-            .count() as u64;
-        let fts_terms = redacted_events
-            .iter()
-            .map(|event| (event.id.clone(), event.summary.clone()))
-            .collect::<Vec<_>>();
+        let old_summary = existing.as_ref().map(|(summary, _)| summary.clone());
         let mut subagents = existing
             .as_ref()
-            .map(|detail| detail.subagents.clone())
+            .map(|(_, links)| links.clone())
             .unwrap_or_default();
-        merge_subagents(&mut subagents, parsed.subagents);
-        let state = IndexedFileState {
-            file_key: stable_key,
-            relative_path: artifact.relative_path.clone(),
-            size_bytes: artifact.size_bytes,
-            mtime_ns: artifact.mtime_ns.min(u64::MAX as u128) as u64,
-            byte_offset: parsed.next_byte_offset,
-            last_line: parsed.next_line_number,
-            parser_version: CODEX_PARSER_VERSION.to_owned(),
-            status: if parsed.pending_partial.is_some() {
-                "pending_partial"
-            } else {
-                "indexed"
-            }
-            .to_owned(),
-        };
-        store.upsert_file_batch(
-            &state,
-            &redacted_summary,
-            &redacted_events,
-            &subagents,
-            &fts_terms,
+        let mut is_first_chunk = true;
+
+        stream_artifact(
+            &artifact,
+            previous.as_ref(),
+            old_summary.as_ref(),
+            WATCHER_CHUNK_SIZE,
+            |parsed, replacing| {
+                let session_id = parsed.session_id.clone();
+                let mut summary = merge_summary(
+                    old_summary.as_ref(),
+                    &parsed.summary,
+                    parsed.summary.event_count,
+                    replacing,
+                );
+                apply_hint(&mut summary, hints.get(&session_id));
+                let redacted_summary = redactor.redact_summary(&summary).0;
+                let redacted_events = parsed
+                    .events
+                    .iter()
+                    .map(|event| redactor.redact_event(event).0)
+                    .collect::<Vec<_>>();
+                parse_errors += redacted_events
+                    .iter()
+                    .filter(|event| event.compatibility == CompatibilityStatus::ParseError)
+                    .count() as u64;
+                let fts_terms = redacted_events
+                    .iter()
+                    .map(|event| (event.id.clone(), event.summary.clone()))
+                    .collect::<Vec<_>>();
+                merge_subagents(&mut subagents, parsed.subagents);
+                let state = IndexedFileState {
+                    file_key: stable_key.clone(),
+                    relative_path: artifact.relative_path.clone(),
+                    size_bytes: artifact.size_bytes,
+                    mtime_ns: artifact.mtime_ns.min(u64::MAX as u128) as u64,
+                    byte_offset: parsed.next_byte_offset,
+                    last_line: parsed.next_line_number,
+                    parser_version: CODEX_PARSER_VERSION.to_owned(),
+                    status: if parsed.pending_partial.is_some() {
+                        "pending_partial"
+                    } else {
+                        "indexed"
+                    }
+                    .to_owned(),
+                };
+                store.upsert_file_batch_with_mode(
+                    &state,
+                    &redacted_summary,
+                    &redacted_events,
+                    &subagents,
+                    &fts_terms,
+                    Some(replacing && is_first_chunk),
+                )?;
+                if old_summary.is_none() && is_first_chunk {
+                    added_sessions += 1;
+                }
+                if !updated_session_ids.contains(&session_id) {
+                    updated_session_ids.push(session_id);
+                }
+                new_events += redacted_events.len() as u64;
+                is_first_chunk = false;
+                Ok(())
+            },
         )?;
-        if old_summary.is_none() {
-            added_sessions += 1;
-        }
-        if !updated_session_ids.contains(&session_id) {
-            updated_session_ids.push(session_id);
-        }
-        new_events += redacted_events.len() as u64;
     }
 
     Ok(ArchiveUpdateBatch {
@@ -127,11 +140,16 @@ pub fn sync_codex_home_once(
     })
 }
 
-fn parse_artifact(
+fn stream_artifact<F>(
     artifact: &DiscoveredArtifact,
     previous: Option<&IndexedFileState>,
-    existing: Option<&SessionDetailPage>,
-) -> Result<(ParsedRolloutBatch, bool), CoreError> {
+    old_summary: Option<&SessionSummary>,
+    chunk_size: usize,
+    mut on_chunk: F,
+) -> Result<(), CoreError>
+where
+    F: FnMut(ParsedRolloutBatch, bool) -> Result<(), CoreError>,
+{
     let is_jsonl = artifact.kind == SourceArtifactKind::RolloutJsonl;
     let can_append = is_jsonl
         && previous.is_some_and(|state| {
@@ -139,47 +157,31 @@ fn parse_artifact(
         });
     if can_append {
         let state = previous.ok_or_else(|| CoreError::invalid_argument("missing rollout state"))?;
-        let initial_id = existing.map(|detail| detail.summary.id.as_str());
-        let event_count = existing.map_or(0, |detail| detail.summary.event_count);
-        return Ok((
-            parse_rollout_incremental_with_session(
-                &artifact.path,
-                &artifact.relative_path,
-                initial_id,
-                state.byte_offset,
-                state.last_line,
-                event_count,
-            )?,
-            false,
-        ));
-    }
-    let parsed = if is_jsonl {
-        parse_rollout_incremental_with_session(
+        let initial_id = old_summary.map(|summary| summary.id.as_str());
+        let event_count = old_summary.map_or(0, |summary| summary.event_count);
+        return parse_rollout_incremental_chunked(
             &artifact.path,
             &artifact.relative_path,
-            None,
-            0,
-            0,
-            0,
-        )?
-    } else {
-        parse_rollout_file(&artifact.path, &artifact.relative_path)?
-    };
-    Ok((parsed, true))
-}
-
-fn session_for_source(
-    store: &IndexStore,
-    relative_path: &str,
-) -> Result<Option<SessionDetailPage>, CoreError> {
-    let summary = store
-        .all_session_summaries()?
-        .into_iter()
-        .find(|item| item.source_file == relative_path);
-    match summary {
-        Some(summary) => store.get_session_detail(&summary.id, 0, summary.event_count),
-        None => Ok(None),
+            initial_id,
+            state.byte_offset,
+            state.last_line,
+            event_count,
+            false,
+            chunk_size,
+            |chunk| on_chunk(chunk, false),
+        );
     }
+    parse_rollout_incremental_chunked(
+        &artifact.path,
+        &artifact.relative_path,
+        None,
+        0,
+        0,
+        0,
+        !is_jsonl,
+        chunk_size,
+        |chunk| on_chunk(chunk, true),
+    )
 }
 
 fn merge_summary(

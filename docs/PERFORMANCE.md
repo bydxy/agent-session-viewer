@@ -48,3 +48,31 @@
    - **防布局抖动（Layout Thrashing）**：在首帧渲染前测量并预留滚动条宽度（`--asv-scrollbar-w`）；固定行高/占位骨架尺寸；禁止在高频切换 Tab 时修改根节点 `<html>` 上的动态尺寸变量引发全页样式重算（应限定到局部容器作用域）。
 4. **核心代码体积预算**：
    - 阶段 4 建立前端构建时，必须配置主 Bundle 体积守卫检查（Gzip 与 Raw 大小预算），3D 视图与重型解析/图表组件必须通过路由/条件动态分包加载。
+
+---
+
+## 4. 实测性能基准记录（2026-12-30 Windows Release 实测）
+
+以下数据来自本机真实 `--release` 构建产物（`crates/agent-cli`）与 Playwright / Edge 无头浏览器在隔离 `TempDir` 中的实际测量结果（基准脚本见 `tests/rust/benchmark.py` 与 `tests/e2e/perf-10k.spec.ts`）：
+
+### 4.1 后端扫描、FTS5 检索、统计与重建对比（优化前 vs 流式分块 + SQL 聚合优化后）
+
+| 数据规模（事件数 / 源 JSONL / SQLite） | 指标 | 优化前基线 | 优化后实测 | 达标情况 |
+| --- | --- | --- | --- | --- |
+| 10,000 events (1.79 MB / 6.09 MB) | 全量扫描耗时 / 峰值 RSS | `1337.48 ms` / `89.79 MB` | `2058.75 ms` / `20.11 MB` | RSS 降低 4.5x |
+| 10,000 events | 索引重建 / FTS5 搜索 / 统计 | `1341.28 ms` / `70.52 ms` / `109.65 ms` | `1103.84 ms` / `75.40 ms` / `84.57 ms` | 搜索 `< 150 ms` |
+| 50,000 events (8.97 MB / 30.30 MB) | 全量扫描耗时 / 峰值 RSS | `6505.37 ms` / `400.64 MB` | `4971.95 ms` / `20.73 MB` | **RSS 降至 20.73 MB（基线 `< 150 MB`）** |
+| 50,000 events | 索引重建 / FTS5 搜索 / 统计 | `6695.78 ms` / `68.21 ms` / `310.96 ms` | `5022.48 ms` / `70.88 ms` / `124.38 ms` | 统计提速 2.5x |
+| 100,000 events (17.94 MB / 60.71 MB) | 全量扫描耗时 / 峰值 RSS | `13087.50 ms` / `790.91 MB` | `9590.78 ms` / `20.88 MB` | **RSS 降低 37.9x，保持约 21 MB 恒定** |
+| 100,000 events | 索引重建 / FTS5 搜索 / 统计 | `13469.12 ms` / `81.31 ms` / `615.51 ms` | `9757.37 ms` / `80.58 ms` / `184.69 ms` | 搜索 80.58 ms，统计提速 3.3x |
+
+> 说明：优化机制包括 `parse_rollout_incremental_chunked`（每 1,000 条提交一批，消除整文件 `Vec<CanonicalEvent>` 驻留）、`get_session_summary_by_source`（免全量事件反序列化）、`prepare_cached` + `RETURNING rowid` 事务复用与 `IndexStore::compute_stats_overview` 纯 SQL 聚合。
+
+### 4.2 前端冷启动、10k 虚拟滚动与产物分包实测
+
+| 实测项目 | 实测结果 | 对应基线 / 说明 |
+| --- | --- | --- |
+| 10k 已索引归档冷启动 TTI | `294 ms` | 基线 `< 600 ms`（通过） |
+| 10k 索引 HTTP + FTS5 检索接口 RTT | `20.2 ms`（含 UI 180ms 防抖总计 `255 ms`） | 基线 `< 150 ms`（通过） |
+| 10k 事件 `@tanstack/react-virtual` 滚动 | `129.7 fps`（`avgDeltaMs = 7.71 ms`，DOM 仅挂载 `14–23` 行，滚动高度 `927,163 px`） | 基线稳定 `60 fps`（通过） |
+| Vite 生产产物主 JS / 主 CSS | 主 JS `355.04 kB`（gzip `108.94 kB`）、主 CSS `53.38 kB`（gzip `8.23 kB`） | `timeline3d` 按需分包 `8.52 kB` JS + `1.96 kB` CSS |

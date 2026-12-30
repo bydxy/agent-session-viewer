@@ -239,3 +239,62 @@ fn parses_real_codex_timestamp_id_token_usage_and_tool_failure() {
     assert_eq!(tool_output.status, EventStatus::Error);
     assert_eq!(batch.summary.status, SessionStatus::Active);
 }
+
+#[test]
+fn parse_rollout_incremental_chunked_matches_batch_parse_and_bounds_chunk_size() {
+    use agent_core::parser::parse_rollout_incremental_chunked;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("chunked.jsonl");
+    let mut raw = String::new();
+    raw.push_str("{\"type\":\"session_meta\",\"timestamp\":\"2026-05-01T11:00:00Z\",\"payload\":{\"id\":\"chunked-session\",\"cwd\":\"/<USER_HOME>/demo\",\"model\":\"gpt-test\"}}\n");
+    for index in 0..240 {
+        if index % 40 == 5 {
+            raw.push_str("{broken json line\n");
+        } else if index % 30 == 2 {
+            raw.push_str("{\"type\":\"event_msg\",\"timestamp\":\"2026-05-01T11:00:01Z\",\"payload\":{\"type\":\"token_count\",\"status\":\"streaming\",\"info\":{\"last_token_usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}}\n");
+        } else if index % 2 == 0 {
+            raw.push_str(&format!(
+                "{{\"type\":\"response_item\",\"timestamp\":\"2026-05-01T11:00:02Z\",\"payload\":{{\"type\":\"function_call\",\"call_id\":\"call-{index}\",\"name\":\"shell\",\"arguments\":\"{{\\\"command\\\":\\\"echo {index}\\\"}}\"}}}}\n"
+            ));
+        } else {
+            raw.push_str(&format!(
+                "{{\"type\":\"response_item\",\"timestamp\":\"2026-05-01T11:00:03Z\",\"payload\":{{\"type\":\"function_call_output\",\"call_id\":\"call-{index}\",\"exit_code\":{},\"output\":\"ok\"}}}}\n",
+                if index % 15 == 1 { 1 } else { 0 }
+            ));
+        }
+    }
+    raw.push_str("{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"unterminated");
+    fs::write(&path, raw.as_bytes()).unwrap();
+
+    let expected =
+        parse_rollout_incremental(&path, "sessions/chunked.jsonl", 0, 0, 0).expect("batch");
+
+    let mut chunk_events = Vec::new();
+    let mut chunks = Vec::new();
+    parse_rollout_incremental_chunked(
+        &path,
+        "sessions/chunked.jsonl",
+        None,
+        0,
+        0,
+        0,
+        false,
+        64,
+        |chunk| {
+            assert!(chunk.events.len() <= 64);
+            chunk_events.extend(chunk.events.iter().cloned());
+            chunks.push(chunk);
+            Ok(())
+        },
+    )
+    .expect("chunked");
+
+    assert!(chunks.len() >= 4);
+    let last = chunks.last().expect("final chunk");
+    assert_eq!(chunk_events, expected.events);
+    assert_eq!(last.summary, expected.summary);
+    assert_eq!(last.next_byte_offset, expected.next_byte_offset);
+    assert_eq!(last.next_line_number, expected.next_line_number);
+    assert_eq!(last.pending_partial, expected.pending_partial);
+}

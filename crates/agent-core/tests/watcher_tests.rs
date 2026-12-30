@@ -208,3 +208,64 @@ async fn live_watcher_delivers_append_and_shuts_down() {
     assert!(!home.path().join("index.sqlite").exists());
     watcher.shutdown().await.expect("shutdown");
 }
+
+#[test]
+fn chunked_large_sync_and_append_match_full_state() {
+    let home = make_home();
+    let mut initial = String::from(
+        "{\"type\":\"session_meta\",\"timestamp\":\"2026-12-31T01:00:00Z\",\"payload\":{\"id\":\"session-large-chunked\",\"cwd\":\"/<USER_HOME>/demo\",\"model\":\"gpt-test\"}}\n",
+    );
+    for i in 0..2_500 {
+        if i == 10 {
+            initial.push_str("{bad json line\n");
+        } else if i % 500 == 0 {
+            initial.push_str("{\"type\":\"event_msg\",\"timestamp\":\"2026-12-31T01:00:01Z\",\"payload\":{\"type\":\"token_count\",\"status\":\"streaming\",\"info\":{\"last_token_usage\":{\"input_tokens\":4,\"output_tokens\":2,\"total_tokens\":6}}}}\n");
+        } else if i == 42 {
+            initial.push_str("{\"type\":\"response_item\",\"timestamp\":\"2026-12-31T01:00:01Z\",\"payload\":{\"type\":\"agent_message\",\"child_session_id\":\"child-chunked\",\"parent_session_id\":\"session-large-chunked\",\"message\":\"spawned\"}}\n");
+        } else {
+            initial.push_str(&format!(
+                "{{\"type\":\"response_item\",\"timestamp\":\"2026-12-31T01:00:02Z\",\"payload\":{{\"type\":\"function_call\",\"call_id\":\"c-{i}\",\"name\":\"shell\",\"arguments\":\"{{\\\"command\\\":\\\"echo {i}\\\"}}\"}}}}\n"
+            ));
+        }
+    }
+    let path = write_rollout(&home, initial.as_bytes());
+    let mut store = IndexStore::open_in_memory(CODEX_PARSER_VERSION).expect("store");
+    let first = sync(&home, &mut store);
+    assert_eq!(first.added_sessions, 1);
+    assert_eq!(first.new_events, 2_501);
+    assert_eq!(first.parse_errors, 1);
+
+    let mut append = String::new();
+    for i in 2_500..3_700 {
+        if i == 3_000 {
+            append.push_str("{\"type\":\"event_msg\",\"timestamp\":\"2026-12-31T01:01:00Z\",\"payload\":{\"type\":\"token_count\",\"status\":\"completed\",\"info\":{\"last_token_usage\":{\"input_tokens\":6,\"output_tokens\":4,\"total_tokens\":10}}}}\n");
+        } else {
+            append.push_str(&format!(
+                "{{\"type\":\"response_item\",\"timestamp\":\"2026-12-31T01:01:01Z\",\"payload\":{{\"type\":\"function_call\",\"call_id\":\"c-{i}\",\"name\":\"apply_patch\",\"arguments\":\"{{\\\"patch\\\":\\\"{i}\\\"}}\"}}}}\n"
+            ));
+        }
+    }
+    let mut file = OpenOptions::new().append(true).open(&path).expect("append");
+    file.write_all(append.as_bytes()).expect("write append");
+    drop(file);
+
+    let second = sync(&home, &mut store);
+    assert_eq!(second.added_sessions, 0);
+    assert_eq!(second.new_events, 1_200);
+
+    let detail = store
+        .get_session_detail("session-large-chunked", 3_690, 20)
+        .expect("detail")
+        .expect("session exists");
+    assert_eq!(detail.total_events, 3_701);
+    assert_eq!(detail.summary.event_count, 3_701);
+    assert_eq!(detail.summary.token_total, Some(40));
+    assert_eq!(detail.subagents.len(), 1);
+    assert_eq!(detail.subagents[0].session_id, "child-chunked");
+
+    let stats = store.compute_stats_overview().expect("sql stats");
+    assert_eq!(stats.total_sessions, 1);
+    assert_eq!(stats.total_events, 3_701);
+    assert_eq!(stats.total_errors, 1);
+    assert_eq!(stats.token_total, Some(40));
+}

@@ -18,7 +18,6 @@ use agent_core::model::{
 };
 use agent_core::parser::CODEX_PARSER_VERSION;
 use agent_core::redact::Redactor;
-use agent_core::stats::compute_stats_overview;
 use agent_core::watcher::{sync_codex_home_once, ArchiveWatcher, WatcherConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -273,17 +272,7 @@ impl DesktopBackend {
 
     pub fn stats_overview(&self) -> Result<StatsOverview, String> {
         let store = self.store_lock()?;
-        let sessions = store.all_session_summaries().map_err(core_error)?;
-        let mut events = Vec::new();
-        for session in &sessions {
-            if let Some(page) = store
-                .get_session_detail(&session.id, 0, session.event_count)
-                .map_err(core_error)?
-            {
-                events.extend(page.events);
-            }
-        }
-        Ok(compute_stats_overview(&sessions, &events))
+        store.compute_stats_overview().map_err(core_error)
     }
 
     pub fn preview_export_for(
