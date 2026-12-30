@@ -1,0 +1,18 @@
+.asv-agent-panel { display: flex; min-width: 0; flex-direction: column; gap: var(--asv-space-2); color: var(--asv-text-primary); }
+.asv-agent-heading { display: flex; align-items: baseline; justify-content: space-between; gap: var(--asv-space-2); }
+.asv-agent-heading h2, .asv-agent-panel h3 { margin: 0; font-size: var(--asv-text-md); font-weight: var(--asv-weight-semibold); }
+.asv-agent-heading span, .asv-agent-empty { color: var(--asv-text-muted); font-size: var(--asv-text-sm); }
+.asv-agent-tree { margin: 0; padding-inline-start: var(--asv-space-4); list-style: none; }
+.asv-agent-tree li { display: flex; min-width: 0; flex-direction: column; gap: var(--asv-space-1); padding: var(--asv-space-1) 0; border-top: var(--asv-border-width) solid var(--asv-border-subtle); }
+.asv-agent-link, .asv-spawn-link { width: max-content; max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--asv-text-primary); text-align: start; cursor: pointer; user-select: text; }
+.asv-agent-link { display: inline-flex; align-items: center; gap: var(--asv-space-2); font-size: var(--asv-text-base); font-weight: var(--asv-weight-medium); }
+.asv-agent-link:hover, .asv-spawn-link:hover { color: var(--asv-accent); }
+.asv-agent-status, .asv-call-status { padding: var(--asv-space-0-5) var(--asv-space-1); border-radius: var(--asv-radius-xs); background: var(--asv-bg-control); color: var(--asv-text-muted); font-size: var(--asv-text-xs); }
+.asv-agent-status.is-error, .asv-call-entry.is-error .asv-call-status { background: var(--asv-status-danger-soft); color: var(--asv-status-danger); }
+.asv-agent-status.is-active { background: var(--asv-status-info-soft); color: var(--asv-status-info); }
+.asv-spawn-link { color: var(--asv-text-secondary); font: var(--asv-weight-regular) var(--asv-text-xs)/1.4 var(--asv-font-mono); }
+.asv-call-chain { display: flex; margin: 0; padding: 0; flex-direction: column; list-style: none; }
+.asv-call-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--asv-space-2); min-height: 32px; padding: var(--asv-space-1) 0; border-top: var(--asv-border-width) solid var(--asv-border-subtle); font-size: var(--asv-text-sm); }
+.asv-call-kind { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.asv-call-entry.is-retry .asv-call-status { background: var(--asv-status-warning-soft); color: var(--asv-status-warning); }
+.asv-call-duration { color: var(--asv-text-muted); font-variant-numeric: var(--asv-num-variant); }

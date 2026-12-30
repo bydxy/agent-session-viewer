@@ -1,0 +1,179 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { Button, CodeBlock, ContextMenu, DiffViewer, Tabs, Tooltip } from '@asv/ui';
+import type { CanonicalEvent, SessionSummary } from '../../types';
+import './timeline.css';
+
+export interface TimelineWorkspaceProps {
+  summary?: SessionSummary;
+  session?: SessionSummary;
+  events: CanonicalEvent[];
+  hasMore?: boolean;
+  has_more?: boolean;
+  offset?: number;
+  selectedEventId?: string | null;
+  onLoadOlder?: () => void;
+  onLoadMore?: () => void;
+  onSelectEvent?: (event: CanonicalEvent) => void;
+  onInspectEvent?: (event: CanonicalEvent) => void;
+  className?: string;
+}
+
+const PREVIEW_LIMIT = 20_000;
+const PREVIEW_LINES = 200;
+
+const formatTime = (timestamp: string | null): string => {
+  if (!timestamp) return 'Unknown time';
+  const value = new Date(timestamp);
+  return Number.isNaN(value.getTime()) ? timestamp : value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+};
+
+const metricValue = (value: number | null | undefined): string => value === null || value === undefined ? 'Unknown' : value.toLocaleString();
+
+const getPreview = (text: string, expanded: boolean): { text: string; remaining: number } => {
+  if (expanded) return { text, remaining: 0 };
+  const lines = text.split('\n');
+  const lineLimited = lines.length > PREVIEW_LINES ? lines.slice(0, PREVIEW_LINES).join('\n') : text;
+  const preview = lineLimited.slice(0, PREVIEW_LIMIT);
+  return { text: preview, remaining: Math.max(0, text.length - preview.length) };
+};
+
+function EventPreview({ event }: { event: CanonicalEvent }): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const preview = getPreview(event.summary, expanded);
+  return <div className="asv-timeline-preview">
+    <p className="asv-timeline-summary">{preview.text}</p>
+    {preview.remaining > 0 ? <Button size="sm" variant="ghost" onClick={(click) => { click.stopPropagation(); setExpanded(true); }}>Expand remaining {preview.remaining.toLocaleString()} chars</Button> : null}
+  </div>;
+}
+
+function ExpandedEventDetail({ event }: { event: CanonicalEvent }): React.JSX.Element {
+  const [tab, setTab] = useState('payload');
+  const payloadText = JSON.stringify(event.data, null, 2);
+  const lines = payloadText.split('\n').map((line, index) => ({ type: line.startsWith('+') ? 'add' as const : line.startsWith('-') ? 'del' as const : 'context' as const, text: line, oldLine: index + 1, newLine: index + 1 }));
+  const hasDiff = event.tool_name === 'apply_patch' || payloadText.includes('*** Begin Patch') || payloadText.split('\n').some((line) => line.startsWith('diff --') || line.startsWith('@@'));
+  return <div className="asv-timeline-detail">
+    <Tabs items={[{ id: 'payload', label: 'Payload' }, { id: 'raw', label: 'Event JSON' }]} value={tab} onChange={setTab} />
+    {tab === 'payload' && hasDiff ? <DiffViewer lines={lines} /> : <CodeBlock code={tab === 'raw' ? JSON.stringify(event.raw, null, 2) : payloadText} language="json" />}
+  </div>;
+}
+
+export function TimelineWorkspace({ summary: summaryProp, session, events, hasMore, has_more, offset = 0, selectedEventId, onLoadOlder, onLoadMore, onSelectEvent, onInspectEvent, className }: TimelineWorkspaceProps): React.JSX.Element {
+  const summary = summaryProp ?? session;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [followTail, setFollowTail] = useState(true);
+  const [atBottom, setAtBottom] = useState(true);
+  const [newEventCount, setNewEventCount] = useState(0);
+  const previousCount = useRef(events.length);
+  const [selectedEvent, setSelectedEvent] = useState<CanonicalEvent | null>(null);
+  const [errorIndex, setErrorIndex] = useState(0);
+  const [context, setContext] = useState<{ x: number; y: number; event: CanonicalEvent } | null>(null);
+  const virtualizer = useVirtualizer({
+    count: events.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 92,
+    overscan: 8,
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+  const visibleItems = virtualItems.length > 0 ? virtualItems : events.map((_, index) => ({ index, key: String(index), start: index * 92, size: 92, end: (index + 1) * 92 }));
+  const errors = useMemo(() => events.filter((item) => item.status === 'error' || item.compatibility === 'parse-error'), [events]);
+  const toolCalls = useMemo(() => events.filter((item) => item.tool_name), [events]);
+
+  const updateScrollState = (): void => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+    const nextAtBottom = distance <= 24;
+    setAtBottom(nextAtBottom);
+    if (!nextAtBottom && followTail) {
+      setFollowTail(false);
+      setNewEventCount((count) => Math.max(1, count));
+    }
+  };
+
+  useEffect(() => {
+    if (events.length <= previousCount.current) {
+      previousCount.current = events.length;
+      return;
+    }
+    const added = events.length - previousCount.current;
+    previousCount.current = events.length;
+    if (followTail && atBottom) {
+      virtualizer.scrollToIndex(events.length - 1, { align: 'end', behavior: 'smooth' });
+      setNewEventCount(0);
+    } else {
+      setNewEventCount((count) => count + added);
+    }
+  }, [atBottom, events.length, followTail, virtualizer]);
+
+  const jumpToBottom = (): void => {
+    if (events.length === 0) return;
+    setFollowTail(true);
+    setNewEventCount(0);
+    virtualizer.scrollToIndex(events.length - 1, { align: 'end', behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    if (!selectedEventId) return;
+    const index = events.findIndex((item) => item.id === selectedEventId);
+    if (index >= 0) {
+      const target = events[index];
+      if (target) setSelectedEvent(target);
+      virtualizer.scrollToIndex(index, { align: 'center', behavior: 'auto' });
+    }
+  }, [events, selectedEventId, virtualizer]);
+
+  const handleSelect = (item: CanonicalEvent): void => {
+    setSelectedEvent(item);
+    onSelectEvent?.(item);
+  };
+
+  const jumpError = (direction: number): void => {
+    if (errors.length === 0) return;
+    const next = (errorIndex + direction + errors.length) % errors.length;
+    setErrorIndex(next);
+    const target = errors[next];
+    if (target) handleSelect(target);
+  };
+
+  return <section className={`asv-timeline-workspace${className ? ` ${className}` : ''}`}>
+    <header className="asv-timeline-header">
+      <div className="asv-timeline-title"><h2>{summary?.title ?? 'Execution timeline'}</h2><span className="asv-session-id">{summary?.id ?? 'No session selected'}</span></div>
+      <div className="asv-timeline-metrics" aria-label="Session metrics">
+        <span>Status <strong>{summary?.status ?? 'unknown'}</strong></span><span>Model <strong>{summary?.model ?? 'Unknown'}</strong></span>
+        <span>Events <strong>{metricValue(summary?.event_count ?? events.length)}</strong></span><span>Tool calls <strong>{metricValue(summary?.tool_calls ?? toolCalls.length)}</strong></span>
+        <span>Errors <strong>{metricValue(summary?.errors ?? errors.length)}</strong></span><span>Tokens <strong>{metricValue(summary?.token_total)}</strong></span><span>Input <strong>{metricValue(summary?.token_input)}</strong></span><span>Output <strong>{metricValue(summary?.token_output)}</strong></span>
+      </div>
+    </header>
+    <div className="asv-timeline-actions">
+      <Button size="sm" variant="ghost" onClick={() => { const first = errors[0]; if (first) handleSelect(first); }}>Errors</Button>
+      <Button size="sm" variant="ghost" aria-label="Previous Error" onClick={() => jumpError(-1)}>Previous Error</Button>
+      <Button size="sm" variant="ghost" aria-label="Next Error" onClick={() => jumpError(1)}>Next Error</Button>
+      <Button size="sm" variant="ghost" onClick={() => { const first = toolCalls[0]; if (first) handleSelect(first); }}>Tool Calls</Button>
+      <Button size="sm" variant={followTail ? 'primary' : 'secondary'} onClick={() => { if (!followTail) jumpToBottom(); else setFollowTail(false); }}>Follow Tail {followTail ? 'On' : 'Off'}</Button>
+      {offset > 0 && onLoadOlder ? <Button size="sm" variant="ghost" onClick={onLoadOlder}>Load Older</Button> : null}
+      {(hasMore ?? has_more) && onLoadMore ? <Button size="sm" variant="ghost" onClick={onLoadMore}>Load More</Button> : null}
+    </div>
+    <div className="asv-timeline-scroll" ref={scrollRef} onScroll={updateScrollState} onClick={() => setContext(null)}>
+      <div className="asv-timeline-virtual" style={{ height: `${virtualizer.getTotalSize() || events.length * 92}px` }}>
+        {visibleItems.map((virtualRow) => {
+          const item = events[virtualRow.index];
+          if (!item) return null;
+          const active = selectedEvent?.id === item.id;
+          return <article key={item.id} data-index={virtualRow.index} ref={virtualizer.measureElement} className={`asv-timeline-row${active ? ' is-selected' : ''}`} style={{ transform: `translateY(${virtualRow.start}px)` }} onClick={() => handleSelect(item)} onContextMenu={(click) => { click.preventDefault(); click.stopPropagation(); setContext({ x: click.clientX, y: click.clientY, event: item }); }}>
+            <div className={`asv-timeline-status is-${item.status}`} aria-label={`status ${item.status}`}>{item.status === 'error' ? '×' : ''}</div>
+            <div className="asv-timeline-card">
+              <div className="asv-timeline-meta"><span className="asv-ordinal">#{item.ordinal}</span><time>{formatTime(item.timestamp)}</time><span className="asv-actor">{item.actor}</span><span className="asv-kind">{item.tool_name ?? item.kind}</span>{item.compatibility !== 'supported' ? <span className={`asv-compatibility is-${item.compatibility}`}>{item.compatibility}</span> : null}</div>
+              <EventPreview event={item} />
+              <Tooltip content={`${item.source.file}:${item.source.line} · ${item.source.byte_offset}`}><span className="asv-source">{item.source.file}:{item.source.line} · {item.source.byte_offset}</span></Tooltip>
+              {active ? <ExpandedEventDetail event={item} /> : null}
+            </div>
+          </article>;
+        })}
+      </div>
+      {newEventCount > 0 ? <button type="button" className="asv-follow-tail-pill" onClick={jumpToBottom}>New {newEventCount} events arrived · Jump to bottom</button> : null}
+    </div>
+    {context ? <ContextMenu open x={context.x} y={context.y} items={[{ id: 'copy', label: 'Copy Redacted Summary' }, { id: 'details', label: 'Inspect Event Details' }, { id: 'raw', label: 'Inspect Raw JSON' }]} onClose={() => setContext(null)} onSelect={(item) => { if (item.id === 'copy') { void navigator.clipboard?.writeText(context.event.summary.replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,]+/gi, '$1=[REDACTED]')); } else { onInspectEvent?.(context.event); } }} /> : null}
+  </section>;
+}
+
