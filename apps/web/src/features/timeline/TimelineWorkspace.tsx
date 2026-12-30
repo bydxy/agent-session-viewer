@@ -64,6 +64,7 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
   const [followTail, setFollowTail] = useState(true);
   const [newEventCount, setNewEventCount] = useState(0);
   const previousCount = useRef(events.length);
+  const previousSessionId = useRef<string | undefined>(summary?.id);
   const suppressAutoPauseUntil = useRef(0);
   const [selectedEvent, setSelectedEvent] = useState<CanonicalEvent | null>(null);
   const [errorIndex, setErrorIndex] = useState(0);
@@ -93,12 +94,25 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
   };
 
   useEffect(() => {
+    if (summary?.id !== previousSessionId.current) {
+      previousSessionId.current = summary?.id;
+      previousCount.current = events.length;
+      setNewEventCount(0);
+      if (events.length > 0 && !selectedEventId) {
+        virtualizer.scrollToIndex(0, { align: 'start', behavior: 'auto' });
+      }
+      return;
+    }
     if (events.length <= previousCount.current) {
       previousCount.current = events.length;
       return;
     }
+    const wasInitialPopulate = previousCount.current === 0;
     const added = events.length - previousCount.current;
     previousCount.current = events.length;
+    if (wasInitialPopulate && summary?.status !== 'active') {
+      return;
+    }
     if (followTail) {
       suppressAutoPauseUntil.current = performance.now() + 250;
       virtualizer.scrollToIndex(events.length - 1, { align: 'end', behavior: 'auto' });
@@ -108,7 +122,7 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
     } else {
       setNewEventCount((count) => count + added);
     }
-  }, [events.length, followTail, virtualizer]);
+  }, [events.length, followTail, selectedEventId, summary?.id, summary?.status, virtualizer]);
 
   const jumpToBottom = (): void => {
     if (events.length === 0) return;

@@ -2,6 +2,7 @@
 
 pub mod backend;
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,14 +24,49 @@ struct StoredWindowState {
     maximized: bool,
 }
 
-fn window_state_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("cannot resolve app data directory: {error}"))?;
+/// Resolve the application data directory from an explicit override, Tauri's path resolver, or env fallbacks.
+pub fn resolve_data_dir_with<F>(
+    tauri_dir: Option<PathBuf>,
+    identifier: &str,
+    mut env_path: F,
+) -> PathBuf
+where
+    F: FnMut(&str) -> Option<PathBuf>,
+{
+    if let Some(custom) = env_path("ASV_DATA_DIR").filter(|p| !p.as_os_str().is_empty()) {
+        return custom;
+    }
+    if let Some(dir) = tauri_dir {
+        return dir;
+    }
+    if let Some(base) = env_path("APPDATA")
+        .or_else(|| env_path("LOCALAPPDATA"))
+        .or_else(|| env_path("XDG_DATA_HOME"))
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        return base.join(identifier);
+    }
+    if let Some(home) = env_path("HOME").filter(|p| !p.as_os_str().is_empty()) {
+        return home.join(".local/share").join(identifier);
+    }
+    if let Some(profile) = env_path("USERPROFILE").filter(|p| !p.as_os_str().is_empty()) {
+        return profile.join("AppData/Roaming").join(identifier);
+    }
+    env::temp_dir().join(identifier)
+}
+
+fn resolve_app_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let identifier = &app.config().identifier;
+    let directory = resolve_data_dir_with(app.path().app_data_dir().ok(), identifier, |key| {
+        env::var_os(key).map(PathBuf::from)
+    });
     fs::create_dir_all(&directory)
         .map_err(|error| format!("cannot create app data directory: {error}"))?;
-    Ok(directory.join("window_state.json"))
+    Ok(directory)
+}
+
+fn window_state_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(resolve_app_data_dir(app)?.join("window_state.json"))
 }
 
 fn save_window_state(window: &tauri::WebviewWindow, path: &Path) -> Result<(), String> {
@@ -129,13 +165,7 @@ fn setup_window(app: &tauri::App) -> Result<(), String> {
 }
 
 fn app_data_db_path(app: &tauri::App) -> Result<PathBuf, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("cannot resolve app data directory: {error}"))?;
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("cannot create app data directory: {error}"))?;
-    Ok(directory.join("index.sqlite"))
+    Ok(resolve_app_data_dir(app.handle())?.join("index.sqlite"))
 }
 
 /// Start the desktop shell.

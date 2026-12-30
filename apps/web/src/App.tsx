@@ -463,7 +463,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
                 <Icon name="minus" size={12} />
               </button>
               <button type="button" className="asv-win-btn" aria-label={isMaximized ? 'Restore window' : 'Maximize window'} onClick={() => invokeWindow('toggle_maximize')}>
-                <Icon name="chevron" size={12} />
+                <Icon name={isMaximized ? 'restore' : 'maximize'} size={12} />
               </button>
               <button type="button" className="asv-win-btn is-close" aria-label="Close window" onClick={() => invokeWindow('close')}>
                 <Icon name="close" size={12} />

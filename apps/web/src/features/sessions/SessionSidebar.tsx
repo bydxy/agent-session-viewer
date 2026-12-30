@@ -157,5 +157,7 @@ export function SessionSidebar({
     onCollapsedChange?.(next);
   };
 
-  return <Sidebar items={[]} width={width} {...(onWidthChange ? { onWidthChange } : {})} collapsed={collapsed} onToggle={handleToggle} footer={footer} className="session-sidebar" />;
+  const sidebarTitle = <span className="session-sidebar-heading"><span>Sessions</span><span className="session-sidebar-count">{filtered.length}</span></span>;
+
+  return <Sidebar items={[]} title={sidebarTitle} width={width} {...(onWidthChange ? { onWidthChange } : {})} collapsed={collapsed} onToggle={handleToggle} footer={footer} className="session-sidebar" />;
 }

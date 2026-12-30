@@ -1,4 +1,6 @@
 .session-sidebar { min-height: 0; }
+.session-sidebar-heading { display: inline-flex; align-items: center; gap: var(--asv-space-1-5); }
+.session-sidebar-count { padding: 0 var(--asv-space-1-5); border-radius: var(--asv-radius-full); background: var(--asv-bg-control); color: var(--asv-text-muted); font-size: var(--asv-text-xs); font-variant-numeric: var(--asv-num-variant); }
 .session-sidebar > .asv-sidebar-list { flex: 0 0 0; height: 0; min-height: 0; overflow: hidden; padding: 0; }
 .session-sidebar > .asv-sidebar-foot { flex: 1; min-height: 0; padding: 0; overflow: hidden; }
 .session-sidebar-footer-content { display: flex; flex-direction: column; height: 100%; min-height: 0; }

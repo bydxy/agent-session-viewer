@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -5,6 +6,7 @@ use agent_core::model::ExportFormat;
 use agent_desktop::backend::{
     is_rect_within_workarea, validate_safe_url, window_min, DesktopBackend, WindowRect, WorkArea,
 };
+use agent_desktop::resolve_data_dir_with;
 use tempfile::TempDir;
 
 fn fixture_home() -> (TempDir, PathBuf) {
@@ -179,4 +181,36 @@ fn window_min_clamps_scale_and_cold_start_handles_missing_home() {
         .list_sessions(None, None, None, None)
         .expect("empty list");
     assert_eq!(listed.total, 0);
+}
+
+#[test]
+fn resolve_data_dir_respects_override_and_env_fallbacks() {
+    let custom = PathBuf::from("E:/isolated-data");
+    let env_with_override = HashMap::from([("ASV_DATA_DIR", custom.clone())]);
+    assert_eq!(
+        resolve_data_dir_with(
+            Some(PathBuf::from("E:/default-tauri")),
+            "io.github.bydxy.agent-session-viewer",
+            |k| env_with_override.get(k).cloned(),
+        ),
+        custom
+    );
+
+    let tauri_default = PathBuf::from("E:/default-tauri");
+    assert_eq!(
+        resolve_data_dir_with(
+            Some(tauri_default.clone()),
+            "io.github.bydxy.agent-session-viewer",
+            |_| None,
+        ),
+        tauri_default
+    );
+
+    let appdata_env = HashMap::from([("APPDATA", PathBuf::from("E:/roaming"))]);
+    assert_eq!(
+        resolve_data_dir_with(None, "io.github.bydxy.agent-session-viewer", |k| {
+            appdata_env.get(k).cloned()
+        }),
+        PathBuf::from("E:/roaming/io.github.bydxy.agent-session-viewer")
+    );
 }
