@@ -1,207 +1,268 @@
 <div align="center">
-  <img src="./assets/agent-icon.png" alt="agent session viewer icon" width="128" />
-  <h1>agent会话展示</h1>
-  <p>Local real-time Codex session observability and visualization</p>
+  <img src="./assets/agent-icon.png" alt="agent会话展示 icon" width="144" />
+  <h1>Agent Session Viewer</h1>
+  <p><strong>agent会话展示</strong></p>
+  <p>A local-first Codex session viewer for tool calls, errors, file changes, and token usage.</p>
+  <p><a href="./README.zh-CN.md">简体中文</a> · <a href="./docs/ROADMAP.md">Roadmap</a> · <a href="./CONTRIBUTING.md">Contributing</a></p>
   <p>
     <a href="https://github.com/bydxy/agent-session-viewer/stargazers"><img src="https://img.shields.io/github/stars/bydxy/agent-session-viewer?style=flat-square&logo=github" alt="GitHub stars" /></a>
-    <a href="https://github.com/bydxy/agent-session-viewer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/bydxy/agent-session-viewer?style=flat-square" alt="License" /></a>
-    <a href="https://github.com/bydxy/agent-session-viewer/actions"><img src="https://img.shields.io/github/actions/workflow/status/bydxy/agent-session-viewer/ci.yml?style=flat-square&label=checks" alt="Checks" /></a>
-    <a href="https://github.com/bydxy/agent-session-viewer/releases"><img src="https://img.shields.io/github/v/release/bydxy/agent-session-viewer?style=flat-square&label=release" alt="Release" /></a>
+    <a href="https://github.com/bydxy/agent-session-viewer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/bydxy/agent-session-viewer?style=flat-square" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/status-foundation-orange?style=flat-square" alt="Foundation stage" />
+    <img src="https://img.shields.io/badge/scope-Codex--only-6e56cf?style=flat-square" alt="Codex only" />
   </p>
-  <p><strong>Codex sessions, made observable.</strong></p>
 </div>
 
-![agent session viewer preview](./assets/agent-hero.png)
+<p align="center">
+  <img src="./assets/agent-hero.png" alt="Codex session observability dashboard concept preview" width="960" />
+</p>
+<p align="center"><sub>Concept preview. A real product screenshot will replace this artwork when the first viewer build is available.</sub></p>
 
-> agent session viewer is a local-first tool for observing Codex sessions. It reads Codex records already written to the local machine and turns messages, tool calls, commands, file changes, sub-agents, errors, and token usage into searchable, replayable, real-time engineering records.
+> **Early foundation release**
+> Agent Session Viewer reads Codex session records already persisted on your machine and is being built into a searchable, explainable, visual engineering record. This repository currently contains product foundations, architecture documents, visual assets, and structure checks. The reader, indexer, real-time watcher, and desktop UI are under development.
 
-## Project status
+## What is Agent Session Viewer?
 
-This repository is in the foundation stage. Version one supports Codex only and prioritizes a stable reader, incremental indexing, real-time observation, polished animation, and long-term format compatibility. The desktop runtime and full UI will be delivered through the milestones below.
+Agent Session Viewer is a **Codex session viewer**, **Codex session log explorer**, and planned **AI coding agent observability** tool. It is for developers who want to understand what happened inside a long coding session.
 
-## Highlights
+The first release focuses on one source and one promise. It reads Codex data already visible on the local machine, keeps source files read-only, and preserves location metadata so a visual event can be traced back to its source record.
 
-- **Real-time observation** watches active Codex sessions and streams new events and sub-agents
-- **Session timeline** presents messages, commands, tools, file changes, errors, and results in order
-- **Agent session tree** maps the main session, child agents, and branches
-- **Animated execution graph** shows waiting, running, success, failure, and retry states
-- **Optional 3D view** presents complex sessions with a three-dimensional node map
-- **Cross-session search** searches titles, working directories, files, commands, tools, and errors
-- **Compatibility protection** detects Codex versions and preserves unknown records with source locations
-- **Local privacy** keeps raw sessions read-only and supports offline redaction
-- **Multi-platform outputs** target Windows, macOS, Linux, CLI, and local web mode
+This is an independent community project. It is not an official OpenAI or Codex product.
 
-## How it works
+## Why this project exists
 
-```mermaid
+| Question | Planned answer |
+| --- | --- |
+| What happened during a long session? | A chronological timeline of messages, responses, tool calls, commands, results, errors, and file changes. |
+| Why did an agent branch or retry? | A parent-child session tree and execution graph for event relationships. |
+| Where did a failure start? | Searchable errors, command output, tool-call traces, and source locations. |
+| Can local work stay local? | The design is local-first and starts from files already on the machine. |
+| What changed after a Codex update? | Versioned parser adapters, compatibility status, and preservation of unknown records. |
+
+## Current status
+
+A design direction is not presented as a shipped feature.
+
+| Area | Status | Evidence |
+| --- | --- | --- |
+| Product specification and roadmap | Available | Product boundaries and milestones are documented. |
+| Architecture and compatibility plan | Available | Data flow, parser strategy, and update boundaries are documented. |
+| Repository checks | Available | The npm run check command verifies the public project skeleton. |
+| Codex rollout reader | Planned | JSONL and JSONL.Zstandard streaming reader is on the roadmap. |
+| Event normalization and index | Planned | Canonical events, SQLite, and FTS5 search are planned. |
+| Real-time observation | Planned | File watching and incremental event delivery are planned. |
+| Timeline and session tree UI | Planned | The visual product surface is not shipped in this foundation release. |
+| Animated graph and 3D view | Planned | Interaction and rendering directions are documented for a later milestone. |
+| Windows, macOS, Linux, CLI, and local web outputs | Planned | Each target will be marked supported only after testing. |
+
+## Planned product experience
+
+### Session overview
+
+Filter locally visible Codex sessions by project, date, model, tools, status, and errors.
+
+### Live timeline
+
+Follow appended records while a session writes to disk. Partial JSON lines and parser warnings should be visible without breaking the view.
+
+### Tool-call trace
+
+Inspect the chain from user message to model response, tool call, command output, file change, error, retry, and final result.
+
+### Agent tree and execution graph
+
+Understand parent and child sessions, parallel branches, waiting states, failures, and recovery paths.
+
+### Detail inspector
+
+Open event metadata, JSONL ordinal, and byte offset when that evidence is available.
+
+### Optional 3D mode
+
+Use a lightweight 3D scene for large session graphs. This is a planned visualization layer, not a requirement for the core viewer.
+
+## Data sources and compatibility boundary
+
+- **Primary sources** are persisted Codex rollout JSONL and JSONL.Zstandard files under the local Codex home.
+- **Optional metadata sources** include session_index.jsonl, state_5.sqlite, and thread_history_1.sqlite for listing, filtering, turn metadata, and parent-child relationships.
+- **SQLite is an accelerator**, not the only source of truth. An index can be deleted and rebuilt from source records.
+- **Only persisted and visible data is in scope.** Server-side state, deleted sessions, and data outside current permissions are outside the promise.
+- **Encrypted reasoning fields may remain partial.** The viewer can show locally available summaries and metadata without claiming to decode unavailable content.
+- **Replay means event replay.** The default behavior reconstructs a timeline. It does not re-run historical commands or modify source sessions.
+- **Forward compatibility is best effort.** Unknown records should be preserved and marked with a compatibility status. Future formats still require fixtures and verification.
+
+Read the [Codex compatibility strategy](./docs/COMPATIBILITY.md).
+
+## Architecture
+
+~~~mermaid
 flowchart LR
-    A[Codex rollout files] --> B[Codex Reader]
-    C[state_5.sqlite] --> D[Metadata Index]
-    B --> E[Versioned Parser]
+    A[Persisted Codex rollout files] --> B[Streaming reader]
+    C[Optional SQLite metadata] --> D[Metadata adapter]
+    B --> E[Versioned parser adapters]
     D --> E
-    E --> F[Canonical Event Model]
-    F --> G[SQLite + FTS5]
-    F --> H[Realtime Event Bus]
-    G --> I[Search API]
-    H --> J[Timeline / Graph / 3D UI]
+    E --> F[Canonical event model]
+    F --> G[Rebuildable local index]
+    F --> H[Incremental event stream]
+    G --> I[Search and filters]
+    H --> J[Timeline and graph UI]
     I --> J
-```
+~~~
 
-## Technology direction
+The format-sensitive reader stays independent from the visualization layer.
 
-### Core
+- **Reader and parser** handle JSONL, Zstandard, partial lines, malformed records, and version markers.
+- **Canonical events** represent messages, tools, commands, files, agents, errors, tokens, and source locations.
+- **Index and search** accelerate browsing without replacing original records.
+- **UI and animation** render records and never execute record content.
 
-- Rust Core
-- Streaming JSONL and Zstandard readers
-- SQLite and FTS5 incremental indexing
-- File watching and a real-time event bus
-- Versioned Codex Parser Adapters
-- Source file, JSONL ordinal, and byte offset locations
+See [architecture documentation](./docs/ARCHITECTURE.md).
 
-### UI
+## Planned technology stack
 
-- Tauri 2 desktop shell
-- React and TypeScript
-- Motion for page and node animation
-- React Flow for the Agent graph
-- D3 and SVG for the timeline
-- Three.js and React Three Fiber for the optional 3D view
-- ECharts for metrics
-- TanStack Virtual for long-session virtualization
+| Layer | Direction | Responsibility |
+| --- | --- | --- |
+| Core reader | Rust | Streaming files, decompression, parsing, source locations, and low-overhead watching. |
+| Desktop shell | Tauri 2 | Lightweight local desktop distribution. |
+| Interface | React and TypeScript | Lists, timelines, inspector, filters, and accessibility. |
+| Motion | Motion and SVG | State transitions, playback, and reduced-motion support. |
+| Graph | React Flow and D3 | Session trees and tool-call graphs. |
+| 3D | Three.js and React Three Fiber | Optional spatial view for large sessions. |
+| Index | SQLite and FTS5 | Rebuildable local index and full-text search. |
+| Performance | TanStack Virtual | Long-session virtualization. |
 
-### Planned outputs
+These are planned components, not shipped runtime dependencies in this foundation release.
 
-- Windows installer and portable build
-- macOS application
-- Linux AppImage or deb
-- `agent` CLI
-- Local web mode
+## Development check
 
-## Quick start
+The current repository has a verified structure check. It does not start a viewer yet.
 
-The current repository stage provides structure checks:
+### Prerequisites
 
-```bash
+- Node.js 20 or newer
+- Git
+
+### Run the check
+
+~~~bash
+git clone https://github.com/bydxy/agent-session-viewer.git
+cd agent-session-viewer
 npm run check
-```
+~~~
 
-Planned commands:
+Expected output:
 
-```bash
-agent scan
-agent serve
-agent open --session <session-id>
-agent export --session <session-id> --format html
-```
+~~~text
+Repository checks passed. Verified required files.
+~~~
+
+Future CLI and desktop commands will be documented here after implementation and testing.
 
 ## Repository layout
 
-```text
+The current repository contains documentation, assets, and checks. This is the planned product layout.
+
+~~~text
 agent-session-viewer/
-├── apps/
-│   ├── agent-cli/
-│   ├── agent-desktop/
-│   └── agent-web/
-├── crates/
-│   ├── agent-core/
-│   └── agent-codex/
-├── packages/
-│   ├── agent-ui/
-│   └── agent-visuals/
-├── assets/
-├── docs/
-├── fixtures/
-├── scripts/
-└── tests/
-```
+├── apps/              # planned CLI, desktop, and local web apps
+├── crates/            # planned Rust core and Codex adapters
+├── packages/          # planned React UI and visualization packages
+├── assets/            # brand and concept artwork
+├── docs/              # roadmap, architecture, compatibility
+├── scripts/           # repository checks
+└── tests/             # planned sanitized fixtures and tests
+~~~
 
-## Compatibility boundary
+## Privacy and security
 
-Version one reads Codex session files already written to the local machine. It does not promise access to server-side Codex state that was never persisted, has been removed, or is not visible to the local account. It does not re-run historical commands by default.
+The project is designed for local inspection of developer-owned records.
 
-Rollout JSONL and JSONL.Zstandard remain the event sources. SQLite is used as a rebuildable index and metadata accelerator. Unknown events are retained and surfaced with a compatibility status instead of making the whole session disappear.
+### Planned safeguards
 
-See [Codex compatibility strategy](./docs/COMPATIBILITY.md) for the detailed plan.
+- Read source files and local databases without modifying them.
+- Treat messages, tool arguments, command output, and file content as untrusted text.
+- Never execute a command found inside a session record.
+- Keep raw sessions local by default and avoid background telemetry.
+- Hide or redact account identifiers, absolute paths, Git remotes, tokens, keys, and sensitive parameters before export.
+- Keep public fixtures manually sanitized. Never commit real sessions, credentials, patient data, or private repository URLs.
+- Make export an explicit user action.
+
+Redaction cannot guarantee detection of every secret. Review exported files before sharing them. Report security issues through [SECURITY.md](./SECURITY.md).
 
 ## Roadmap
 
-- [x] Product positioning, brand assets, and MIT license
-- [x] Codex-only data model and real-time observation direction
-- [x] Rust Core, Tauri, React, and optional 3D technology direction
-- [ ] JSONL and Zstandard streaming reader
-- [ ] Codex event normalization and malformed-line tolerance
-- [ ] SQLite incremental index and full-text search
-- [ ] Real-time file watcher and event delivery
-- [ ] Timeline, Agent tree, and tool-call graph
-- [ ] 3D session view and animated playback
-- [ ] Cross-platform builds, application updates, and parser updates
+### Foundation
 
-Read the full [development roadmap](./docs/ROADMAP.md).
+- [x] Product name, positioning, MIT license, and repository governance
+- [x] Codex-only scope and local compatibility boundary
+- [x] Architecture, compatibility, security, and contribution documents
+- [x] AI-generated brand icon and concept preview
 
-## Open source
+### MVP reader
 
-This project is released under the [MIT License](./LICENSE).
+- [ ] Discover local Codex home and persisted sessions
+- [ ] Stream JSONL and JSONL.Zstandard
+- [ ] Normalize metadata, events, tools, files, agents, errors, and token usage
+- [ ] Preserve unknown records, malformed lines, and source locations
+- [ ] Build rebuildable SQLite and FTS5 indexes
 
-Contributions are welcome. Please read the [contribution guide](./CONTRIBUTING.md) and [security notes](./SECURITY.md) before opening an issue or pull request.
+### MVP viewer
 
----
+- [ ] Session list, search, filters, and source-aware timeline
+- [ ] Real-time file watcher for active sessions
+- [ ] Agent tree and tool-call graph
+- [ ] Export explicitly selected, redacted reports
 
-# 中文说明
+### Productization
 
-## 项目简介
+- [ ] Animated timeline and execution graph
+- [ ] Optional 3D session view
+- [ ] Windows, macOS, Linux, CLI, and local web builds
+- [ ] Application update channel and separate parser compatibility updates
+- [ ] Performance, accessibility, and fixture-based regression matrix
 
-agent会话展示是一款面向 Codex 的本地实时会话观测与可视化工具。它读取已经落盘的 Codex 会话记录，把消息、工具调用、命令执行、文件变化、子 Agent、错误和 Token 使用量组织成可搜索、可回放、可实时观测的工程记录。
+See the full [development roadmap](./docs/ROADMAP.md).
 
-## 项目状态
+## Contributing
 
-当前仓库处于基础骨架阶段。第一版只支持 Codex，优先建设稳定读取协议、增量索引、实时事件管线、高级动画和长期格式兼容。完整桌面程序会按照路线图逐步实现。
+You can contribute code, sanitized fixtures, parser observations, design feedback, documentation, and tests.
 
-## 主要能力
+1. Read [CONTRIBUTING.md](./CONTRIBUTING.md).
+2. Check open issues before starting a large change.
+3. Never upload private Codex sessions. Use a minimal, manually sanitized fixture.
+4. Include a test or reproducible check with behavior changes.
+5. Keep parser changes separate from UI changes when possible.
 
-- **实时观测** 监听正在写入的 Codex 会话，并即时展示新事件和子 Agent
-- **会话时间线** 按顺序查看消息、命令、工具、文件修改、错误和结果
-- **Agent 会话树** 展示主会话、子 Agent 和分支关系
-- **动画执行图** 展示等待、执行、成功、失败和重试状态
-- **可选 3D 视图** 用三维节点和流动连线呈现复杂会话
-- **跨会话搜索** 搜索标题、工作目录、文件、命令、工具和错误
-- **兼容性保护** 识别 Codex 版本，保留未知事件和原始记录定位
-- **本地隐私** 原始会话只读处理，默认支持脱敏和离线使用
-- **多平台产物** 规划支持 Windows、macOS、Linux、CLI 和本地 Web 模式
+The project follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
 
-## 技术路线
+## Frequently asked questions
 
-核心层使用 Rust Core，负责 JSONL 和 Zstandard 流式读取、SQLite/FTS5 增量索引、文件监听、实时事件总线和版本化 Codex Parser Adapter。
+### Can it read Codex sessions from the cloud?
 
-界面层使用 Tauri 2、React、TypeScript、Motion、React Flow、D3、Three.js、React Three Fiber、ECharts 和 TanStack Virtual。
+No. The project is scoped to records visible and already persisted on the current machine.
 
-## 兼容性边界
+### Does it decode a complete private chain of thought?
 
-首个版本只读取本机已经落盘的 Codex 会话文件，不承诺访问 Codex 服务端未落盘、已清理或不可见的内部状态，也不默认重新执行历史命令。
+No such guarantee is made. It can only display content that is present and locally readable.
 
-rollout JSONL 和 JSONL.Zstandard 是主要事件来源。SQLite 用作可重建索引和元数据加速。解析器会保留无法识别的事件，并在界面中显示兼容性状态。
+### Will it execute historical commands?
 
-详细方案见 [Codex 兼容性策略](./docs/COMPATIBILITY.md)。
+No. Planned replay reconstructs an event timeline and does not execute historical commands by default.
 
-## 开发路线
+### Will it change my Codex files?
 
-- [x] 确定产品定位、品牌资产和 MIT 协议
-- [x] 确定 Codex 专用数据模型和实时观测方向
-- [x] 完成 Rust Core、Tauri、React 和 3D 视图技术路线
-- [ ] 实现 JSONL 和 Zstandard 流式 Reader
-- [ ] 实现 Codex 事件标准化和损坏行容错
-- [ ] 实现 SQLite 增量索引和全文搜索
-- [ ] 实现实时文件监听和事件推送
-- [ ] 实现时间线、Agent 树和工具调用图
-- [ ] 实现 3D 会话视图和动画回放
-- [ ] 实现跨平台构建、应用更新和解析器更新
+The design is read-only for source sessions. The foundation release does not yet ship the reader runtime.
 
-完整计划见 [开发路线图](./docs/ROADMAP.md)。
+### Is this an official Codex tool?
 
-## 开源协议
+No. Agent Session Viewer is an independent community project.
 
-本项目采用 [MIT License](./LICENSE)。
+## License
 
-## 参与贡献
+Agent Session Viewer is released under the [MIT License](./LICENSE).
 
-欢迎提交 Issue、改进解析器、补充脱敏样例和优化动画交互。请先阅读 [贡献指南](./CONTRIBUTING.md) 和 [安全说明](./SECURITY.md)。
+If this project helps you understand an AI coding session, star the repository and follow the reader, parser, and timeline milestones. If you have a Codex format sample, contribute a sanitized fixture instead of uploading a private session.
+
+## 中文说明
+
+中文完整介绍请阅读 [README.zh-CN.md](./README.zh-CN.md)。
 
