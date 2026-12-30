@@ -1,0 +1,8 @@
+{"type":"session_meta","payload":{"session_id":"session-malformed-001","started_at":"2026-05-02T08:10:00Z"}}
+{"type":"event_msg","payload":{"type":"task_started","task_id":"task-malformed-001"}}
+{"type":"response_item","payload":
+{"type":"event_msg","payload":{"type":"item_completed","item_id":"item-after-error","extensions":{"fixture_note":"valid line after malformed input"}}}
+{"type":"future_record","payload":{"type":"future_payload","new_field":"preserve raw","extensions":{"vendor_marker":"fixture-unknown"}}}
+{"type":"event_msg","payload":{"type":"future_event","message":"Unknown event payload is intentionally retained.","extensions":{"extra_number":7,"extra_object":{"keep":true}}}}
+{"type":"response_item","payload":{"type":"future_response_item","content":"Unknown response payload is intentionally retained.","extensions":{"extra_flag":true}}}
+{"type":"event_msg","payload":{"type":"task_complete","task_id":"task-malformed-001","status":"completed"}}

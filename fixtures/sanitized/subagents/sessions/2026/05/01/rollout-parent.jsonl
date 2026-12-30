@@ -1,0 +1,12 @@
+{"type":"session_meta","payload":{"session_id":"session-parent-001","started_at":"2026-05-01T10:00:00Z","cli_version":"fixture-cli-0.1","model_provider":"fixture-provider"}}
+{"type":"turn_context","payload":{"turn_id":"turn-parent-001","session_id":"session-parent-001","parallel_tool_calls":true,"agent_depth":0}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Coordinate two independent fixture checks."}]}}
+{"type":"response_item","payload":{"type":"agent_message","agent_id":"agent-child-worker","child_session_id":"session-child-worker-001","turn_id":"turn-child-001","message":"Spawned child worker for the independent check.","status":"started","session_id":"session-child-worker-001"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec_command","call_id":"call-parent-a","turn_id":"turn-parent-001","arguments":{"command":"printf \"parallel-a\\n\"","workdir":"/<USER_HOME>/workspace/demo-app"}}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec_command","call_id":"call-parent-b","turn_id":"turn-parent-001","arguments":{"command":"printf \"parallel-b\\n\"","workdir":"/<USER_HOME>/workspace/demo-app"}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","name":"exec_command","call_id":"call-parent-a","output":"parallel-a\n","exit_code":0}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","name":"exec_command","call_id":"call-parent-b","output":"parallel-b\n","exit_code":0}}
+{"type":"event_msg","payload":{"type":"error","task_id":"task-parent-001","message":"Temporary fixture worker timeout.","retryable":true,"retry_of":"call-parent-b","attempt":1}}
+{"type":"event_msg","payload":{"type":"retry","task_id":"task-parent-001","retry_of":"call-parent-b","attempt":2,"reason":"transient_fixture_error"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent coordination completed after a deterministic retry."}]}}
+{"type":"event_msg","payload":{"type":"task_complete","task_id":"task-parent-001","status":"completed"}}
