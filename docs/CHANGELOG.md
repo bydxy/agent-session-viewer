@@ -7,6 +7,9 @@
 ## [Unreleased]
 
 ### Added
+- `T-206`：实现位置限定脱敏引擎（`redact.rs`）与预览确认原子导出（`export.rs`），严防工具参数藏匿密钥豁免，拒绝向 `CODEX_HOME` 写盘。
+- `T-205`：实现可重建 WAL SQLite + 增量 FTS5 索引引擎（`index/mod.rs`、`content='', detail='none'`、字节偏移追踪、中英文双字切片检索与局部 `seek` 回读）。
+- `T-203`：实现只读 `CODEX_HOME` 探测与源产物枚举（`discovery.rs`），支持环境变量/主目录优先级解析、符号链接拦截、确定性 `file_key` 与严格只读保障。
 - `T-302`：初始化前端 Monorepo（`packages/ui` 与 `apps/web`），实现全套 `--asv-*` Tokens（Light/Dark、`html.win`、`--asv-dpx`/`--asv-scrollbar-w`）、19 个公共基础/业务组件与静态视觉红线测试。
 - `T-207`：实现 `crates/agent-core/src/stats.rs` 真实统计聚合与纯整数 RFC3339 会话耗时计算（缺失字段严格保留 `None`/未知计数）。
 - `T-202`：建立 `fixtures/sanitized/` 脱敏 Codex 测试样例集（含基础回合、工具调用、子智能体、Zstd 压缩、空文件/半行/损坏行/未知事件、脱敏回归样例、`state_5.sqlite` 样例及确定性 10k/100k 压测脚本）。
