@@ -21,6 +21,9 @@ pub struct Redactor {
     hex_secret: Regex,
     email: Regex,
     account_identifier: Regex,
+    json_kv_secret: Regex,
+    json_kv_account: Regex,
+    inline_kv_secret: Regex,
 }
 
 impl Redactor {
@@ -55,6 +58,18 @@ impl Redactor {
             account_identifier: compile_pattern(
                 r"(?i)\b(?:acct|account|user)[_-](?:id[_-]?)?[A-Za-z0-9][A-Za-z0-9._-]{2,}\b",
                 "account identifier",
+            )?,
+            json_kv_secret: compile_pattern(
+                r#"(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|password|passwd|secret|cookie|authorization|token)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")"#,
+                "JSON credential key",
+            )?,
+            json_kv_account: compile_pattern(
+                r#"(?i)("(?:user[_-]?id|account[_-]?id|account|username|login)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")"#,
+                "JSON account key",
+            )?,
+            inline_kv_secret: compile_pattern(
+                r#"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|password|passwd|secret|cookie)\s*=\s*)([^\s"'&,;]+)"#,
+                "inline credential assignment",
             )?,
         })
     }
@@ -103,8 +118,18 @@ impl Redactor {
         let (next, email_count) = replace_literal(&self.email, &output, "[REDACTED_EMAIL]");
         output = next;
         count += email_count;
-        let (output, account_count) = replace_accounts(&self.account_identifier, &output);
+        let (next, account_count) = replace_accounts(&self.account_identifier, &output);
+        output = next;
         count += account_count;
+        let (next, kv_count) = replace_kv_literal(&self.json_kv_secret, &output, REDACTED);
+        output = next;
+        count += kv_count;
+        let (next, kv_acc_count) =
+            replace_kv_literal(&self.json_kv_account, &output, REDACTED_ACCOUNT);
+        output = next;
+        count += kv_acc_count;
+        let (output, inline_count) = replace_inline_secret(&self.inline_kv_secret, &output);
+        count += inline_count;
         (output, count)
     }
 
@@ -254,6 +279,17 @@ impl Redactor {
                 if is_safe_source_file(path) && !looks_absolute_path(text) {
                     return (value.clone(), 0);
                 }
+                let trimmed = text.trim_start();
+                if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                        if matches!(parsed, Value::Object(_) | Value::Array(_)) {
+                            let (redacted_nested, added) = self.redact_json_inner(&parsed, path);
+                            if let Ok(serialized) = serde_json::to_string(&redacted_nested) {
+                                return (Value::String(serialized), added);
+                            }
+                        }
+                    }
+                }
                 let (redacted, count) = self.redact_str(text);
                 (Value::String(redacted), count)
             }
@@ -280,10 +316,14 @@ impl Redactor {
                     child_path.push(key.clone());
                     if is_account_key(key) {
                         redacted.insert(key.clone(), Value::String(REDACTED_ACCOUNT.to_owned()));
-                        count += 1;
+                        if item.as_str() != Some(REDACTED_ACCOUNT) {
+                            count += 1;
+                        }
                     } else if is_secret_key(key) {
                         redacted.insert(key.clone(), Value::String(REDACTED.to_owned()));
-                        count += 1;
+                        if item.as_str() != Some(REDACTED) {
+                            count += 1;
+                        }
                     } else {
                         let (value, added) = self.redact_json_inner(item, &child_path);
                         redacted.insert(key.clone(), value);
@@ -315,6 +355,45 @@ fn replace_accounts(regex: &Regex, input: &str) -> (String, u64) {
         } else {
             count += 1;
             REDACTED_ACCOUNT.to_owned()
+        }
+    });
+    (output.into_owned(), count)
+}
+
+fn replace_kv_literal(regex: &Regex, input: &str, mask: &str) -> (String, u64) {
+    let mut count = 0;
+    let output = regex.replace_all(input, |captures: &Captures<'_>| {
+        let prefix = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
+        let existing = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
+        let suffix = captures.get(3).map(|m| m.as_str()).unwrap_or_default();
+        if existing == mask {
+            captures
+                .get(0)
+                .map(|m| m.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            count += 1;
+            format!("{prefix}{mask}{suffix}")
+        }
+    });
+    (output.into_owned(), count)
+}
+
+fn replace_inline_secret(regex: &Regex, input: &str) -> (String, u64) {
+    let mut count = 0;
+    let output = regex.replace_all(input, |captures: &Captures<'_>| {
+        let prefix = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
+        let existing = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
+        if existing == REDACTED {
+            captures
+                .get(0)
+                .map(|m| m.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            count += 1;
+            format!("{prefix}{REDACTED}")
         }
     });
     (output.into_owned(), count)

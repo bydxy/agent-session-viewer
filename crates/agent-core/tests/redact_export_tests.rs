@@ -258,3 +258,27 @@ fn canonical_uuid_session_identifiers_remain_correlated_across_redaction() {
     assert_eq!(parsed["summary"]["id"], json!(uuid));
     assert_eq!(parsed["events"][0]["session_id"], json!(uuid));
 }
+
+#[test]
+fn redacts_stringified_json_tool_arguments_and_inline_assignments() {
+    let redactor = Redactor::new().expect("redactor should compile its patterns");
+    let raw = json!({
+        "type": "response_item",
+        "payload": {
+            "type": "function_call",
+            "arguments": "{\"password\":\"secret-pass-value\",\"cookie\":\"session=cookie-val\",\"user_id\":\"user-42\"}",
+            "command": "curl -H foo password=inline-pass cookie=inline-cookie"
+        }
+    });
+    let (redacted, count) = redactor.redact_json(&raw, &["raw"]);
+    assert!(count >= 5);
+    let dumped = serde_json::to_string(&redacted).expect("serialize");
+    assert!(!dumped.contains("secret-pass-value"));
+    assert!(!dumped.contains("cookie-val"));
+    assert!(!dumped.contains("user-42"));
+    assert!(!dumped.contains("inline-pass"));
+    assert!(!dumped.contains("inline-cookie"));
+    let (second, second_count) = redactor.redact_json(&redacted, &["raw"]);
+    assert_eq!(second, redacted);
+    assert_eq!(second_count, 0);
+}
