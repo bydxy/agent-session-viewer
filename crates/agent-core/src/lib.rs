@@ -1,7 +1,14 @@
-//! Shared domain model and errors for the Agent Session Viewer.
+//! Shared core engine for the Agent Session Viewer.
 
+pub mod discovery;
 pub mod error;
+pub mod export;
+pub mod index;
 pub mod model;
+pub mod parser;
+pub mod redact;
+pub mod stats;
+pub mod watcher;
 
 #[cfg(test)]
 mod tests {
