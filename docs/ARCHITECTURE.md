@@ -1,5 +1,9 @@
 # agent会话展示架构
 
+## v0.1 实际运行边界
+
+当前可运行版本使用 Node.js 20 原生模块提供只读 Codex JSONL Reader、本地 HTTP API 和动画 Web shell。它会读取 `session_index.jsonl` 快速生成会话列表，再扫描可读取的 `.jsonl` Rollout 生成规范化事件。`.jsonl.zst` 会被发现并标记为暂不支持，当前没有解压、SQLite 持久化索引或文件系统 watcher。下方 Rust Core、增量索引和桌面进程是后续版本的目标架构。
+
 ## 分层设计
 
 ```mermaid

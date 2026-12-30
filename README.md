@@ -18,7 +18,7 @@
 <p align="center"><sub>Concept preview. A real product screenshot will replace this artwork when the first viewer build is available.</sub></p>
 
 > **Early foundation release**
-> Agent Session Viewer reads Codex session records already persisted on your machine and is being built into a searchable, explainable, visual engineering record. This repository currently contains product foundations, architecture documents, visual assets, and structure checks. The reader, indexer, real-time watcher, and desktop UI are under development.
+> Agent Session Viewer reads Codex session records already persisted on your machine and turns them into a searchable, explainable, visual engineering record. v0.1 ships a read-only JSONL reader, canonical event model, session index API, animated local Web shell, and polling refresh. SQLite indexing, file watching, Zstandard decoding, desktop packaging, and 3D views remain planned.
 
 ## What is Agent Session Viewer?
 
@@ -47,12 +47,14 @@ A design direction is not presented as a shipped feature.
 | Product specification and roadmap | Available | Product boundaries and milestones are documented. |
 | Architecture and compatibility plan | Available | Data flow, parser strategy, and update boundaries are documented. |
 | Repository checks | Available | The npm run check command verifies the public project skeleton. |
-| Codex rollout reader | Planned | JSONL and JSONL.Zstandard streaming reader is on the roadmap. |
-| Event normalization and index | Planned | Canonical events, SQLite, and FTS5 search are planned. |
-| Real-time observation | Planned | File watching and incremental event delivery are planned. |
-| Timeline and session tree UI | Planned | The visual product surface is not shipped in this foundation release. |
+| Codex rollout reader | Available | Streams Codex JSONL, tolerates malformed lines, preserves unknown records, and explicitly reports `.jsonl.zst` as unsupported in v0.1. |
+| Event normalization | Available | Produces canonical events with record type, payload type, session ID, line, byte offset, and compatibility status. |
+| Session index API | Available | Reads `session_index.jsonl` for a fast first list and loads rollout details on demand. |
+| Real-time observation | Preview | The Web shell polls for local changes. A file watcher and incremental offsets are planned. |
+| Timeline and session UI | Available | The local Web MVP includes search, filters, stats, event timeline, raw event inspection, and reduced-motion support. |
 | Animated graph and 3D view | Planned | Interaction and rendering directions are documented for a later milestone. |
-| Windows, macOS, Linux, CLI, and local web outputs | Planned | Each target will be marked supported only after testing. |
+| Local Web output | Available | The Node.js server is tested on Windows with a local HTTP fixture. |
+| Windows, macOS, Linux desktop outputs and CLI | Planned | Each target will be marked supported only after packaging and testing. |
 
 ## Planned product experience
 
@@ -110,7 +112,7 @@ flowchart LR
 
 The format-sensitive reader stays independent from the visualization layer.
 
-- **Reader and parser** handle JSONL, Zstandard, partial lines, malformed records, and version markers.
+- **Reader and parser** stream JSONL, handle partial and malformed records, and identify `.jsonl.zst` sources with an explicit unsupported status until decompression is implemented.
 - **Canonical events** represent messages, tools, commands, files, agents, errors, tokens, and source locations.
 - **Index and search** accelerate browsing without replacing original records.
 - **UI and animation** render records and never execute record content.
@@ -134,7 +136,7 @@ These are planned components, not shipped runtime dependencies in this foundatio
 
 ## Development check
 
-The current repository has a verified structure check. It does not start a viewer yet.
+The current repository includes a runnable local Web MVP. It never writes to Codex source files.
 
 ### Prerequisites
 
@@ -147,29 +149,34 @@ The current repository has a verified structure check. It does not start a viewe
 git clone https://github.com/bydxy/agent-session-viewer.git
 cd agent-session-viewer
 npm run check
+npm test
+npm start
 ~~~
+
+Open `http://127.0.0.1:4317`. To inspect another Codex home, set `CODEX_HOME` before starting the server. The server binds to `127.0.0.1` by default and accepts `AGENT_SESSION_PORT` for a different local port.
 
 Expected output:
 
 ~~~text
-Repository checks passed. Verified 13 required files and bilingual README markers.
+Repository checks passed. Verified 22 required files and bilingual README markers.
 ~~~
 
-Future CLI and desktop commands will be documented here after implementation and testing.
+The first release is intentionally a Node.js local Web foundation. CLI, desktop, and native core commands will be documented here after implementation and testing.
 
 ## Repository layout
 
-The current repository contains documentation, assets, and checks. This is the planned product layout.
+The current repository contains documentation, assets, checks, and the v0.1 local Web foundation.
 
 ~~~text
 agent-session-viewer/
-├── apps/              # planned CLI, desktop, and local web apps
-├── crates/            # planned Rust core and Codex adapters
-├── packages/          # planned React UI and visualization packages
+├── src/core/          # Codex JSONL reader and canonical event model
+├── src/web/            # local Web shell, styles, and client interactions
+├── src/server.mjs      # read-only local HTTP API and static server
+├── fixtures/sanitized/ # public, manually sanitized JSONL examples
 ├── assets/            # brand and concept artwork
 ├── docs/              # roadmap, architecture, compatibility
 ├── scripts/           # repository checks
-└── tests/             # planned sanitized fixtures and tests
+└── tests/             # reader and API contract tests
 ~~~
 
 ## Privacy and security
@@ -199,16 +206,17 @@ Redaction cannot guarantee detection of every secret. Review exported files befo
 
 ### MVP reader
 
-- [ ] Discover local Codex home and persisted sessions
-- [ ] Stream JSONL and JSONL.Zstandard
-- [ ] Normalize metadata, events, tools, files, agents, errors, and token usage
-- [ ] Preserve unknown records, malformed lines, and source locations
+- [x] Discover local Codex home and persisted sessions
+- [x] Stream JSONL and explicitly report unsupported JSONL.Zstandard sources
+- [x] Normalize rollout records, payload types, compatibility status, and token usage metadata
+- [x] Preserve unknown records, malformed lines, and source locations
 - [ ] Build rebuildable SQLite and FTS5 indexes
 
 ### MVP viewer
 
-- [ ] Session list, search, filters, and source-aware timeline
-- [ ] Real-time file watcher for active sessions
+- [x] Session list, search, filters, source-aware timeline, and raw event inspection
+- [x] Local polling refresh for newly persisted records
+- [ ] Real-time file watcher with incremental offsets
 - [ ] Agent tree and tool-call graph
 - [ ] Export explicitly selected, redacted reports
 
@@ -250,7 +258,7 @@ No. Planned replay reconstructs an event timeline and does not execute historica
 
 ### Will it change my Codex files?
 
-The design is read-only for source sessions. The foundation release does not yet ship the reader runtime.
+The design is read-only for source sessions. v0.1 includes a Node.js reader runtime and local Web API. It does not write or execute source records.
 
 ### Is this an official Codex tool?
 

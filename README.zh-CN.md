@@ -16,7 +16,7 @@
 <p align="center"><sub>概念预览图。首个可运行查看器完成后，会替换为真实界面截图或 GIF。</sub></p>
 
 > **早期基础版本**  
-> agent会话展示面向 Codex 本地会话记录，目标是把消息、工具调用、命令、文件变化、错误、子 Agent 和 Token 使用量整理成可搜索、可解释、可视化的工程记录。当前仓库包含产品基础、架构文档、视觉资产和结构检查，Reader、索引、实时监听和桌面界面仍在开发中。
+> agent会话展示面向 Codex 本地会话记录，目标是把消息、工具调用、命令、文件变化、错误、子 Agent 和 Token 使用量整理成可搜索、可解释、可视化的工程记录。v0.1 已交付只读 JSONL Reader、规范化事件模型、会话索引 API、带动画的本地 Web 界面和轮询刷新。SQLite 索引、文件监听、Zstandard 解码、桌面打包和 3D 视图仍在路线图中。
 
 ## 项目是什么
 
@@ -36,19 +36,21 @@ agent会话展示是一款 **Codex 会话查看器**、**Codex 会话日志浏�
 
 ## 当前状态
 
-当前仓库处于基础骨架阶段，下面区分现有内容和计划能力。
+当前仓库已经包含可启动的本地 Web 基础版本，下面区分已交付能力和计划能力。
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
 | 产品定位与路线图 | 可用 | 产品边界和版本里程碑已经写入文档。 |
 | 架构与兼容性方案 | 可用 | 数据流、解析策略和更新边界已经写入文档。 |
 | 仓库结构检查 | 可用 | npm run check 检查公开仓库骨架。 |
-| Codex Rollout Reader | 计划中 | 计划支持 JSONL 和 JSONL.Zstandard 流式读取。 |
-| 事件标准化与索引 | 计划中 | 计划使用规范化事件模型、SQLite 和 FTS5。 |
-| 实时观测 | 计划中 | 计划监听正在写入的会话文件并增量传递事件。 |
-| 时间线与会话树界面 | 计划中 | 首个基础版本尚未交付查看器界面。 |
+| Codex Rollout Reader | 已交付 | 流式读取 Codex JSONL，容忍损坏行，保留未知记录，并在 v0.1 明确标记 `.jsonl.zst` 暂不支持。 |
+| 事件标准化 | 已交付 | 生成包含记录类型、payload 类型、会话 ID、行号、字节偏移和兼容性状态的规范化事件。 |
+| 会话索引 API | 已交付 | 先读取 `session_index.jsonl` 快速展示列表，再按需加载 Rollout 详情。 |
+| 实时观测 | 预览版 | Web 界面通过轮询反映本地变化，文件监听和增量偏移仍在开发中。 |
+| 时间线与会话界面 | 已交付 | 本地 Web MVP 提供搜索、过滤、统计卡片、事件时间线、原始事件查看和 reduced motion 支持。 |
 | 动画执行图与 3D 视图 | 计划中 | 已记录交互和渲染方向，待后续版本实现。 |
-| Windows、macOS、Linux、CLI、本地 Web | 计划中 | 每个平台完成实际验证后再标记为支持。 |
+| 本地 Web 输出 | 已交付 | Node.js 服务已在 Windows 临时 Codex fixture 上完成启动和 API 验证。 |
+| Windows、macOS、Linux 桌面产物和 CLI | 计划中 | 每个平台完成打包和实际验证后再标记为支持。 |
 
 ## 计划中的产品体验
 
@@ -106,7 +108,7 @@ flowchart LR
 
 格式相关的读取层与可视化层分离，便于 Codex 更新后单独调整解析器。
 
-- Reader 和 Parser 负责 JSONL、Zstandard、半行、损坏记录和版本标记。
+- Reader 和 Parser 负责 JSONL、半行、损坏记录和版本标记，并会识别 `.jsonl.zst` 来源。v0.1 暂时只明确报告不支持解压，避免误称为已兼容。
 - 规范化事件提供消息、工具、命令、文件、Agent、错误、Token 和来源定位。
 - 索引和搜索用于加速浏览，不替代原始记录。
 - UI 和动画只渲染记录，不执行记录中的命令或脚本。
@@ -130,7 +132,7 @@ flowchart LR
 
 ## 开发检查
 
-当前仓库可以运行结构检查，但还不能启动会话查看器。
+当前仓库可以启动本地 Web MVP，并且不会写入 Codex 源文件。
 
 ### 前置条件
 
@@ -143,15 +145,19 @@ flowchart LR
 git clone https://github.com/bydxy/agent-session-viewer.git
 cd agent-session-viewer
 npm run check
+npm test
+npm start
 ~~~
+
+打开 `http://127.0.0.1:4317`。如果需要查看其他 Codex Home，可在启动前设置 `CODEX_HOME`。服务默认只绑定 `127.0.0.1`，也可以使用 `AGENT_SESSION_PORT` 修改本地端口。
 
 预期输出：
 
 ~~~text
-Repository checks passed. Verified 13 required files and bilingual README markers.
+Repository checks passed. Verified 22 required files and bilingual README markers.
 ~~~
 
-CLI 和桌面程序命令会在真正实现并验证后补充到这里。
+首个版本是 Node.js 本地 Web 基础版本。CLI、桌面程序和原生核心命令会在真正实现并验证后补充到这里。
 
 ## 隐私与安全
 
@@ -178,16 +184,17 @@ CLI 和桌面程序命令会在真正实现并验证后补充到这里。
 
 ### MVP Reader
 
-- [ ] 发现本机 Codex Home 和已落盘会话
-- [ ] 流式读取 JSONL 和 JSONL.Zstandard
-- [ ] 标准化会话元数据、事件、工具、文件、Agent、错误和 Token
-- [ ] 保留未知记录、损坏行和源定位
+- [x] 发现本机 Codex Home 和已落盘会话
+- [x] 流式读取 JSONL，并明确报告暂不支持 JSONL.Zstandard
+- [x] 标准化 Rollout 记录、payload 类型、兼容性状态和 Token 使用量元数据
+- [x] 保留未知记录、损坏行和源定位
 - [ ] 构建可重建 SQLite 和 FTS5 索引
 
 ### MVP Viewer
 
-- [ ] 会话列表、搜索、过滤和来源定位时间线
-- [ ] 活跃会话实时文件监听
+- [x] 会话列表、搜索、过滤、来源定位时间线和原始事件查看
+- [x] 通过本地轮询刷新新落盘的记录
+- [ ] 活跃会话实时文件监听和增量偏移
 - [ ] Agent 树和工具调用图
 - [ ] 显式选择并脱敏后导出报告
 
@@ -217,7 +224,7 @@ CLI 和桌面程序命令会在真正实现并验证后补充到这里。
 
 ### 会修改原始 Codex 文件吗？
 
-设计上以只读方式处理源会话。当前基础版本还没有交付 Reader 运行时。
+设计上以只读方式处理源会话。v0.1 已包含 Node.js Reader 运行时和本地 Web API，不会写入或执行源记录。
 
 ### 这是官方 Codex 工具吗？
 

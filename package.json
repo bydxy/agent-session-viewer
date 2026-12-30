@@ -9,7 +9,11 @@
     "node": ">=20"
   },
   "scripts": {
-    "check": "node scripts/check-repository.mjs"
+    "check": "node scripts/check-repository.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "start": "node src/server.mjs",
+    "dev": "node src/server.mjs",
+    "check:all": "npm run check && npm test"
   }
 }
 

@@ -21,22 +21,23 @@ agent会话展示是一款面向 Codex 的本地实时会话观测工具。第�
 
 目标是可靠读取 Codex 已落盘内容。
 
-- 自动发现 `CODEX_HOME`
-- 支持 `sessions/**/*.jsonl`
-- 支持 `sessions/**/*.jsonl.zst`
-- 支持空文件、半写入、损坏行和文件轮换
-- 读取 `session_meta`、`event_msg`、`response_item`、`token_usage_record` 等记录
-- 定义稳定的 canonical event model
-- 保留 source file、ordinal、byte offset 和 parser version
-- 对未知事件执行保留和降级展示
+- [x] 自动发现 `CODEX_HOME`
+- [x] 支持 `sessions/**/*.jsonl`
+- [ ] 解压并读取 `sessions/**/*.jsonl.zst`，v0.1 会明确标记为 unsupported
+- [x] 对损坏行继续读取，并保留解析错误和来源定位
+- [x] 读取 `session_meta`、`event_msg`、`response_item`、`token_usage_record` 等记录
+- [x] 定义稳定的 canonical event model
+- [x] 保留 source file、ordinal 和 byte offset
+- [x] 对未知事件执行保留和降级展示
+- [ ] 持久化 parser version 和版本矩阵
 
-验收结果是单个会话可以被完整扫描，单行损坏不会阻断其他事件。
+v0.1 验收结果是单个 JSONL 会话可以被完整扫描，单行损坏不会阻断其他事件。Zstandard 解码仍未交付。
 
 ## 阶段 2  增量索引和搜索
 
 目标是打开大量历史会话时仍保持低资源。
 
-- SQLite 索引
+- [ ] SQLite 索引
 - FTS5 全文搜索
 - `state_5.sqlite` 作为可选元数据加速来源
 - 增量文件哈希和偏移记录
@@ -50,12 +51,13 @@ agent会话展示是一款面向 Codex 的本地实时会话观测工具。第�
 
 目标是让 Codex 运行时立即反映到界面。
 
-- 监听会话目录和当前 rollout 文件
-- 读取新增字节，不重复解析整个文件
+- [ ] 监听会话目录和当前 rollout 文件
+- [ ] 读取新增字节，不重复解析整个文件
 - 暂存未完成 JSON 行
 - Rust Core 事件总线
 - Tauri Event 推送
-- Web 模式使用 SSE 或 WebSocket
+- [ ] Web 模式使用 SSE 或 WebSocket
+- [x] v0.1 使用本地 HTTP API 和 4 秒轮询展示已落盘变化
 - 活跃会话、运行状态、子 Agent 和 Token 动态更新
 - 允许暂停跟随并回到最新事件
 
@@ -65,8 +67,8 @@ agent会话展示是一款面向 Codex 的本地实时会话观测工具。第�
 
 目标是形成产品辨识度。
 
-- 会话库和筛选动画
-- 单会话时间线
+- [x] 会话库、筛选和基础动画
+- [x] 单会话时间线
 - Agent 父子树
 - 工具调用和命令执行图
 - 错误与重试状态动画
@@ -110,7 +112,7 @@ agent会话展示是一款面向 Codex 的本地实时会话观测工具。第�
 
 ### v0.1.0
 
-Reader、事件模型、基础索引、会话列表和时间线骨架。
+Node.js Reader、事件模型、会话索引 API、会话列表、搜索过滤、基础动画时间线和本地轮询 Web shell。Zstandard、SQLite、文件监听和桌面产物不在 v0.1 承诺内。
 
 ### v0.2.0
 

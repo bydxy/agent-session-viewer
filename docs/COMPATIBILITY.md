@@ -14,10 +14,12 @@
 - `world_state`
 - 子 Agent 和工具调用相关记录
 
+v0.1 只流式读取 UTF-8 JSONL。`.jsonl.zst` 会被发现并标记为 `Unsupported`，不会尝试解压。Zstandard 解码、版本矩阵和 parser version 持久化属于后续里程碑。
+
 ## 解析优先级
 
 ```text
-rollout JSONL / JSONL.Zstandard
+rollout JSONL / JSONL.Zstandard (JSONL only in v0.1)
         ↓
 Codex Parser Adapter
         ↓

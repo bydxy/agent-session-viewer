@@ -25,6 +25,8 @@ fixtures/local/
 *.sqlite-wal
 *.jsonl
 *.jsonl.zst
+!fixtures/sanitized/**/*.jsonl
+!fixtures/sanitized/**/*.jsonl.zst
 
 # IDE and operating system files
 .vscode/
