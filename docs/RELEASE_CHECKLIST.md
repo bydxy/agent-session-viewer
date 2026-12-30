@@ -27,4 +27,4 @@
 - [x] Windows `npx tauri build` Release 构建成功，生成可执行文件（`agent-desktop.exe`）与 Windows 安装包（NSIS + MSI）
 - [x] Windows 实机安装、冷启动、加载脱敏目录、核心流程操作与卸载完整验证通过
 - [x] macOS / Linux 构建与兼容声明严格依据实际验证状态填写（未在本机实测平台不越界宣称已验证）
-- [ ] GitHub Releases 正式发布并核验资产下载可用性
+- [x] GitHub Releases 正式发布并核验资产下载可用性（`v0.1.0`：4 份 Windows 产物上传完成且 `agent-cli-windows-x86_64.zip` 实测下载 SHA-256 校验通过）

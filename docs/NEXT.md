@@ -1,10 +1,8 @@
 # 当前断点与下一步行动（Next Breakpoint）
 
-> 若发生上下文重置、会话中断或工具配额暂停，恢复后请**优先读取本文件与 [TASKS.md](./TASKS.md)、[PROGRESS.md](./PROGRESS.md)** 直接接续，禁止从头重复规划。
-
 ---
 
 ## 1. 当前工作断点
 
-- **当前动作**：`T-101` ~ `T-502`（23/24 项，95.8%）全部完成，Windows `.exe` / NSIS / MSI 安装与卸载闭环已实测通过。
-- **当前运行目标**：`T-503`（运行全量回归门禁 -> 提交最终文档与 CI 配置 -> 推送 `main` 并创建 `v0.1.0` GitHub Release -> 核验 Release 下载链路）。
+- **当前状态**：`v0.1.0` 全流程交付完成（24 / 24 任务 `DONE`，`RELEASE_CHECKLIST.md` 全勾，已推送 `main` 并发布 `v0.1.0` GitHub Release）。
+- **后续方向**：若后续需补充 macOS / Linux 原生桌面安装包，请在对应宿主机执行打包与实测后再更新 [COMPATIBILITY.md](./COMPATIBILITY.md) 与发布页；若新增 Codex 日志版本格式，请先向 `fixtures/sanitized/` 追加脱敏样例并通过全套回归测试。
