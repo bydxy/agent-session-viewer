@@ -7,6 +7,9 @@
 ## [Unreleased]
 
 ### Added
+- `T-304`：实现虚拟化会话侧边栏 `SessionSidebar`（冷启动/索引中/显式错误/只读页脚）与防竞态全局/会话内 FTS5 搜索面板 `GlobalSearchPanel`。
+- `T-306`：实现真实统计与文件变更看板 `AnalyticsDashboard`、设置中心 `SettingsPanel`（全自定义 `Select`）与强制脱敏预览确认导出流 `ExportPreviewDialog`。
+- `T-305`：实现 2D `@tanstack/react-virtual` 动态测量虚拟时间线 `TimelineWorkspace`（含 Follow Tail 防跳动与大文本折叠）、多智能体调用链 `MultiAgentPanel` 及按需懒加载 Raw JSON 检查器 `EventInspectorPanel`。
 - `T-204`：实现版本化流式 JSONL/Zstd 解析引擎（`crates/agent-core/src/parser/mod.rs`），支持 8MB 单行上限保护、唯一工具输出事件 ID 消除主键冲突、增量偏移续读 `parse_rollout_incremental_with_session`、顶层 `timestamp` 与 `token_count.info` 变体识别及半行/`parse_error`/未知字段保留。
 - `T-303`：建立前端 1:1 `CanonicalEvent`/IPC 严格 TS 类型、Tauri 2（含原生 `transformCallback` 与 `plugin:event|listen` 回退）/ HTTP SSE / 内存三端服务层、`RequestSequencer` 防竞态与全局快捷键/偏好设置 Hook。
 - Tauri 2 桌面宿主骨架与离线锁（`apps/desktop/src-tauri` 与 `Cargo.lock` 354 包）。

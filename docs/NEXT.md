@@ -6,7 +6,7 @@
 
 ## 1. 当前工作断点
 
-- **当前动作**：已合入 `T-204` 与 `T-303` 至 `main`（进度 `10 / 24 = 41.7%`）；当前并行推进 `T-208`（Tokio 监听与增量同步引擎）及前端 Wave 3B（`T-304`、`T-305`、`T-306`）。
+- **当前动作**：Wave 3B 全部业务前端已合入 `main`（进度 `13 / 24 = 54.2%`，30/30 Vitest + 43/43 Rust tests）；正在收尾 `T-208` 与 `T-307`，同时由主控完成 `apps/web/src/App.tsx` 三栏桌面工作台全量联调集成。
 - **环境说明**：
   - `rustup`、`rustc 1.101.0` / `cargo 1.101.0` / VS 18、Node `v24.24.0` / npm `11.10.1` 已就绪；354 个 Rust 包已锁定离线缓存于 `Cargo.lock`。
   - Windows PowerShell 中调用 npm/node 脚本使用 `cmd /c "npm ..."`；Rust Codex 调度传 `--offline --add-dir "%USERPROFILE%\.cargo"`。
@@ -15,8 +15,8 @@
 
 ## 2. 紧接执行的后续任务队列
 
-1. **后端收口（`T-208` -> `T-209` / `T-301` -> `T-210`）**：
-   - `T-208` 合入后立即同时派发 `T-209`（`Codex 01` CLI + `127.0.0.1` 本地 Web 模式）与 `T-301`（`Codex 05` Tauri 2 桌面宿主完整 IPC + 自定义标题栏/单实例/WorkArea 窗口恢复），并启动 `T-210`（10k/100k 压测与只读防写守卫）。
-2. **前端合流与 3D 懒加载（Wave 3B -> `App.tsx` + `T-307`）**：
-   - `T-304`、`T-305`、`T-306` 通过审查与 Vitest 门禁并入 `main` 后，由主控集成为完整三栏工作台 `apps/web/src/App.tsx` 并启动 `T-307`（按需动态分包 3D 空间视图）。
-3. **阶段 5（`T-401` ~ `T-503`）**：Playwright E2E 与双主题多分辨率截图逐项排查打磨、100k 压测调优、Windows `.exe` 与安装包真实安装运行验证及 GitHub 发布。
+1. **合入 `T-208` 并同时拉起 `T-209` 与 `T-301`**：
+   - `T-208` 合入后立即同时派发 `T-209`（`Codex 01`：`agent-cli` + `127.0.0.1` 本地 Web SSE 服务）与 `T-301`（`Codex 05`：Tauri 2 桌面宿主完整 IPC + Windows 自定义标题栏/单实例/WorkArea 恢复），并接续 `T-210`（10k/100k 压测与只读防写守卫）。
+2. **主工作台 `App.tsx` 与懒加载 3D 合流**：
+   - 完成 `apps/web/src/App.tsx`（三栏自适应断点、可拖拽分割、Toolbar/快捷键、Follow Tail/Inspector/Analytics/Export/Settings 闭环），待 `T-307` 通过即接入顶部视图切换 Tab。
+3. **阶段 5（`T-401` ~ `T-503`）**：Playwright E2E 与双主题多分辨率截图逐项排查打磨、100k 压测调优、Windows `.exe` 与安装包真实安装运行卸载验证及 GitHub 发布。
