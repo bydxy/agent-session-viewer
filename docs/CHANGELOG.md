@@ -7,6 +7,9 @@
 ## [Unreleased]
 
 ### Added
+- `T-204`：实现版本化流式 JSONL/Zstd 解析引擎（`crates/agent-core/src/parser/mod.rs`），支持 8MB 单行上限保护、唯一工具输出事件 ID 消除主键冲突、增量偏移续读 `parse_rollout_incremental_with_session`、顶层 `timestamp` 与 `token_count.info` 变体识别及半行/`parse_error`/未知字段保留。
+- `T-303`：建立前端 1:1 `CanonicalEvent`/IPC 严格 TS 类型、Tauri 2（含原生 `transformCallback` 与 `plugin:event|listen` 回退）/ HTTP SSE / 内存三端服务层、`RequestSequencer` 防竞态与全局快捷键/偏好设置 Hook。
+- Tauri 2 桌面宿主骨架与离线锁（`apps/desktop/src-tauri` 与 `Cargo.lock` 354 包）。
 - `T-206`：实现位置限定脱敏引擎（`redact.rs`）与预览确认原子导出（`export.rs`），严防工具参数藏匿密钥豁免，拒绝向 `CODEX_HOME` 写盘。
 - `T-205`：实现可重建 WAL SQLite + 增量 FTS5 索引引擎（`index/mod.rs`、`content='', detail='none'`、字节偏移追踪、中英文双字切片检索与局部 `seek` 回读）。
 - `T-203`：实现只读 `CODEX_HOME` 探测与源产物枚举（`discovery.rs`），支持环境变量/主目录优先级解析、符号链接拦截、确定性 `file_key` 与严格只读保障。
