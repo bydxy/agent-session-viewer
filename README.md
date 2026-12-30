@@ -152,7 +152,7 @@ npm run check
 Expected output:
 
 ~~~text
-Repository checks passed. Verified required files.
+Repository checks passed. Verified 13 required files and bilingual README markers.
 ~~~
 
 Future CLI and desktop commands will be documented here after implementation and testing.
