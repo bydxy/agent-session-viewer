@@ -385,3 +385,30 @@ fn incremental_fts_updates_preserve_existing_session_terms_across_batches() {
     assert_eq!(preserved.len(), 1);
     assert_eq!(preserved[0].event_id, "event-a");
 }
+
+#[test]
+fn fts_search_handles_underscores_hyphens_and_fts_operators_without_phrase_error() {
+    let mut store = IndexStore::open_in_memory("parser-test-v1").expect("open index");
+    let first = event(
+        "session-hyphen-1",
+        "evt-exec-1",
+        0,
+        0,
+        "exec_command ran foo-bar",
+    );
+    let mut summary_a = summary("session-hyphen-1", "sessions/hyphen.jsonl", 1);
+    summary_a.source_file = "sessions/hyphen.jsonl".to_owned();
+    store
+        .upsert_file_batch(&state("file-hyphen", 10, 1), &summary_a, &[first], &[], &[])
+        .expect("index delimited terms");
+
+    let underscore_hits = store
+        .search_events("exec_command", None, None, 10)
+        .expect("underscore search must not raise phrase error");
+    assert_eq!(underscore_hits.len(), 1);
+
+    let hyphen_hits = store
+        .search_events("foo-bar", None, None, 10)
+        .expect("hyphenated search must not raise phrase error");
+    assert_eq!(hyphen_hits.len(), 1);
+}

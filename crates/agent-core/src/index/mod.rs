@@ -597,7 +597,7 @@ impl IndexStore {
         codex_home: Option<&Path>,
         limit: u32,
     ) -> Result<Vec<SearchHit>, CoreError> {
-        let terms = tokenize_for_fts(query);
+        let terms = build_fts_match_query(query);
         if terms.is_empty() {
             return Ok(Vec::new());
         }
@@ -845,12 +845,12 @@ fn read_source_snippet(
     String::from_utf8(bytes).ok()
 }
 
-fn tokenize_for_fts(input: &str) -> String {
+fn tokenize_tokens(input: &str) -> Vec<String> {
     let chars: Vec<char> = input.chars().collect();
     let mut output = Vec::new();
     let mut word = String::new();
     for (index, character) in chars.iter().copied().enumerate() {
-        if character.is_ascii_alphanumeric() || character == '_' {
+        if character.is_ascii_alphanumeric() {
             word.push(character.to_ascii_lowercase());
             continue;
         }
@@ -868,7 +868,19 @@ fn tokenize_for_fts(input: &str) -> String {
     if !word.is_empty() {
         output.push(word);
     }
-    output.join(" ")
+    output
+}
+
+fn tokenize_for_fts(input: &str) -> String {
+    tokenize_tokens(input).join(" ")
+}
+
+fn build_fts_match_query(input: &str) -> String {
+    tokenize_tokens(input)
+        .into_iter()
+        .map(|token| format!("\"{token}\""))
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 fn is_cjk(character: char) -> bool {
