@@ -12,4 +12,3 @@
     "check": "node scripts/check-repository.mjs"
   }
 }
-

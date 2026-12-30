@@ -21,3 +21,5 @@ jobs:
           node-version: 20
       - name: Check repository structure
         run: npm run check
+      - name: Check whitespace and conflict markers
+        run: git diff --check $(git hash-object -t tree /dev/null)

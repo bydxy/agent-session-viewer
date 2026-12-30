@@ -1,0 +1,12 @@
+# 功能变更记录（Changelog）
+
+遵循 Keep a Changelog 规范记录每个里程碑与重要交付，所有条目的兼容性和性能数字均以实测为依据。
+
+---
+
+## [Unreleased]
+
+### Added
+- 完成阶段 1 全套工程与设计系统规范基线（`AGENTS.md`、`GEMINI.md`、`ARCHITECTURE.md`、`CODE_STANDARDS.md`、`DESIGN_SYSTEM.md`、`DESIGN_TOKENS.md`、`UI_COMPONENTS.md`、`UX_GUIDELINES.md`、`PERFORMANCE.md`、`SECURITY.md`、`TESTING.md`、`AGENT_WORKFLOW.md`、`DEVELOPMENT.md`、`DECISIONS.md`、`ROADMAP.md`）。
+- 升级仓库静态守卫 [scripts/check-repository.mjs](../scripts/check-repository.mjs) 与 CI 检查流水线 [.github/workflows/ci.yml](../.github/workflows/ci.yml)。
+- 建立持久化任务管理台账（`TASKS.md`、`PROGRESS.md`、`BUGS.md`、`AGENT_STATUS.md`、`CHANGELOG.md`、`NEXT.md`、`RELEASE_CHECKLIST.md`）。

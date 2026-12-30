@@ -25,9 +25,16 @@ fixtures/local/
 *.sqlite-wal
 *.jsonl
 *.jsonl.zst
+!fixtures/sanitized/
+!fixtures/sanitized/**
 
 # IDE and operating system files
 .vscode/
 .idea/
+.openidea/
 *.swp
 Thumbs.db
+
+# Isolated agent worktrees and local scratch
+.worktrees/
+Cargo.lock.bak

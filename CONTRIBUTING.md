@@ -4,8 +4,8 @@ Contributions of code, sanitized Codex fixtures, compatibility reports, and perf
 
 ## Before You Start
 
-1. Read [README.md](./README.md), [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), and [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md).
-2. Follow [AGENTS.md](./AGENTS.md):
+1. Read [README.md](./README.md), [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [docs/CODE_STANDARDS.md](./docs/CODE_STANDARDS.md), [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md), and [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md).
+2. Follow [AGENTS.md](./AGENTS.md), [docs/SECURITY.md](./docs/SECURITY.md), and [docs/TESTING.md](./docs/TESTING.md):
    - Write a failing test before implementing new behavior (TDD).
    - Keep Codex source files strictly read-only.
    - Never commit real Codex sessions, account IDs, tokens, keys, or local absolute paths.

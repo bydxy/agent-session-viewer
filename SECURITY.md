@@ -7,7 +7,9 @@ Agent Session Viewer processes local Codex logs that may contain source code, sh
 - **Read-only source access**: Codex data files are never modified, truncated, or deleted.
 - **Local-only processing**: No background telemetry or automatic remote uploads.
 - **Untrusted text rendering**: Logged commands, tool arguments, and outputs are rendered strictly as text and are never executed.
-- **Redacted exports**: Paths, account IDs, Git remotes, tokens, and secrets are scrubbed before export. Manual review before sharing exported files is still recommended.
+- **Display & export redaction**: UI inspection, redacted clipboard copy, and exports pass through `agent-core::redact` (scrubbing paths, account IDs, Git remotes, tokens, and secrets); file exports require explicit user confirmation of the redaction preview and manual review before sharing.
+
+See [docs/SECURITY.md](./docs/SECURITY.md) for full protocol-position redaction rules, Tauri Capabilities/CSP boundaries, and process invocation safeguards.
 
 ## Reporting a Vulnerability
 

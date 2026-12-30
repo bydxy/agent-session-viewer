@@ -32,7 +32,7 @@
 
 - **Fast at scale** — Target architecture pairs a streaming Rust core (`agent-core`), byte-offset incremental reads, and a rebuildable SQLite + FTS5 index inside a Tauri 2 shell.
 - **2D-first timeline** — High-contrast **2D timeline** as the default view, with virtualized scrolling for 10k+ event sessions and collapsible raw JSON inspection. An optional 3D graph layer consumes the same canonical events and falls back to 2D when WebGL is unavailable.
-- **Strictly read-only** — Never modifies, truncates, or deletes Codex files, and never re-executes logged commands. Exports require explicit user action and pass through redaction first.
+- **Strictly read-only** — Never modifies, truncates, or deletes Codex files, and never re-executes logged commands. Display inspection, redacted clipboard copy, and exports pass through `redact`; file exports require explicit user confirmation of the redaction preview.
 - **Resilient to format drift** — Malformed JSONL lines emit recoverable `parse_error` events. Unrecognized Codex record types and payload fields are preserved intact and rendered in degraded mode.
 
 ## Target Architecture
@@ -41,19 +41,19 @@ Desktop, CLI, and local Web are designed to share one canonical event model prod
 
 ```mermaid
 flowchart LR
-    A["Codex Home<br/>rollout.jsonl / .zst / session_index"] --> B["agent-core (Rust)<br/>Stream · Parse · Watch · Index"]
-    B --> C["Canonical Event Model<br/>file · line · byte_offset"]
-    C --> D["agent-desktop (Tauri 2)"]
-    C --> E["agent-web (Local HTTP / SSE)"]
-    C --> F["agent-cli"]
+    A["Codex Home<br/>sessions/**/*.jsonl / .jsonl.zst / session_index.jsonl"] --> B["crates/agent-core (Rust)<br/>Stream · Parse · Watch · Index"]
+    B --> C["Canonical Event Model<br/>source.file · source.line · source.byte_offset"]
+    C --> D["apps/desktop (Tauri 2)"]
+    C --> E["apps/web (Optional Local HTTP / SSE)"]
+    C --> F["crates/agent-cli"]
 ```
 
 | Component | Stack | Role |
 | --- | --- | --- |
-| `agent-core` | Rust, SQLite (FTS5), Zstd | Streaming reader, versioned Codex parser, byte-offset resume, file watcher, redaction. |
-| `agent-desktop` | Tauri 2, React, TypeScript | Native desktop window, IPC event stream, local updates. |
-| `agent-web` | React, TypeScript, TanStack Virtual | Shared 2D timeline, agent tree, tool trace, optional 3D view. |
-| `agent-cli` | Rust | Terminal scan, query, diagnostics, and redacted export. |
+| `crates/agent-core` | Rust, SQLite (FTS5), Zstd | Streaming reader, versioned Codex parser, byte-offset resume, file watcher, redaction. |
+| `apps/desktop` | Tauri 2, React, TypeScript | Native desktop window, IPC event stream, local index updates. |
+| `apps/web` | React, TypeScript, TanStack Virtual | Shared UI (`packages/ui`): 2D timeline, agent tree, tool trace, optional 3D view; local HTTP/SSE only when explicitly enabled. |
+| `crates/agent-cli` | Rust | Terminal scan, query, diagnostics, and redacted export. |
 
 See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for process boundaries, SQLite rebuild guarantees, and the real-time pipeline.
 
@@ -62,9 +62,9 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for process boundaries, SQLit
 - **Scope**: First release targets persisted, locally visible **Codex** sessions only (`CODEX_HOME` / `~/.codex`).
 - **Source of truth**: Rollout files (`sessions/**/*.jsonl`, `.jsonl.zst`) are the sole source of truth. Local SQLite indexes can be deleted and rebuilt at any time.
 - **Untrusted content**: Event payloads and command outputs are rendered strictly as text.
-- **Redaction**: Account IDs, absolute paths, Git remotes, tokens, keys, and sensitive parameters are redacted before export. Always review exported artifacts manually before sharing.
+- **Redaction**: UI inspection, redacted clipboard copy, and exports pass through `redact` to scrub account IDs, absolute paths, Git remotes, tokens, keys, and sensitive parameters; file exports require preview confirmation and manual review before sharing.
 
-Read [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md) and [SECURITY.md](./SECURITY.md) for details.
+Read [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md), [SECURITY.md](./SECURITY.md), and [docs/SECURITY.md](./docs/SECURITY.md) for details.
 
 ## Repository Check
 

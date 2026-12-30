@@ -32,7 +32,7 @@
 
 - **高吞吐与低占用** — 计划采用 Rust 流式解析核心（`agent-core`）、字节偏移增量读取与可重建的 SQLite + FTS5 索引，搭配 Tauri 2 桌面壳以保持大日志下的响应速度。
 - **2D 优先的阅读视图** — 默认采用高对比、结构清晰的 2D 时间线，通过虚拟滚动承载万级以上事件，并按需展开原始 JSON 与源码偏移；3D 视图作为独立的可选渲染层，缺少 WebGL 时自动回退到 2D。
-- **绝对只读、本地优先** — 不修改、不删除、不截断任何 Codex 文件，也不重新执行日志中的历史命令；默认本地处理、无后台遥测、不自动上传，导出前强制脱敏并由用户显式触发。
+- **绝对只读、本地优先** — 不修改、不删除、不截断任何 Codex 文件，也不重新执行日志中的历史命令；默认本地处理、无后台遥测；界面展示、脱敏复制与导出均经过 `redact` 处理，文件导出需用户显式确认脱敏预览。
 - **面向格式演进的容错** — 单行 JSON 损坏会生成可恢复的 `parse_error` 事件而不阻断后续解析；遇到未知记录类型或扩展字段时，保留原始记录并降级展示。
 
 ## 目标架构
@@ -41,19 +41,19 @@
 
 ```mermaid
 flowchart LR
-    A["Codex Home<br/>rollout.jsonl / .zst / session_index"] --> B["agent-core (Rust)<br/>流式解析 · 监听 · 索引"]
-    B --> C["Canonical Event Model<br/>file · line · byte_offset"]
-    C --> D["agent-desktop (Tauri 2)"]
-    C --> E["agent-web (本地 HTTP / SSE)"]
-    C --> F["agent-cli"]
+    A["Codex Home<br/>sessions/**/*.jsonl / .jsonl.zst / session_index.jsonl"] --> B["crates/agent-core (Rust)<br/>流式解析 · 监听 · 索引"]
+    B --> C["Canonical Event Model<br/>source.file · source.line · source.byte_offset"]
+    C --> D["apps/desktop (Tauri 2)"]
+    C --> E["apps/web (显式开启本地 HTTP / SSE)"]
+    C --> F["crates/agent-cli"]
 ```
 
 | 模块 | 技术方向 | 职责 |
 | --- | --- | --- |
-| `agent-core` | Rust、SQLite (FTS5)、Zstd | 流式读取、版本化 Codex 解析器、字节偏移续读、文件监听、导出脱敏。 |
-| `agent-desktop` | Tauri 2、React、TypeScript | 原生桌面窗口、IPC 实时推送、应用与解析器更新。 |
-| `agent-web` | React、TypeScript、TanStack Virtual | 共享 UI：2D 时间线、Agent 会话树、工具链视图与可选 3D 视图。 |
-| `agent-cli` | Rust | 命令行扫描、检索、诊断与脱敏导出。 |
+| `crates/agent-core` | Rust、SQLite (FTS5)、Zstd | 流式读取、版本化 Codex 解析器、字节偏移续读、文件监听、导出脱敏。 |
+| `apps/desktop` | Tauri 2、React、TypeScript | 原生桌面窗口、IPC 实时推送、本地索引同步更新。 |
+| `apps/web` | React、TypeScript、TanStack Virtual | 共享 UI（`packages/ui`）：2D 时间线、Agent 会话树、工具链视图与可选 3D 视图（HTTP/SSE 仅按需显式开启）。 |
+| `crates/agent-cli` | Rust | 命令行扫描、检索、诊断与脱敏导出。 |
 
 完整模块边界、实时管线与数据一致性约定见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
 
@@ -62,9 +62,9 @@ flowchart LR
 - **数据源范围**：首个版本仅支持本机已落盘且当前用户可见的 **Codex** 会话（`CODEX_HOME` / `~/.codex`）。
 - **唯一事实来源**：Rollout 文件（`sessions/**/*.jsonl`、`.jsonl.zst`）是事实来源；本地 SQLite 仅作检索加速层，可随时删除并重建。
 - **不可信文本原则**：会话中的命令输出与参数只作纯文本渲染，永不执行。
-- **导出脱敏**：导出前默认移除或替换账号标识、本机绝对路径、Git 远程地址、Token 与密钥；分享前仍需人工复核。
+- **展示与导出脱敏**：界面展示、剪贴板快捷脱敏复制与导出默认移除或替换账号标识、本机绝对路径、Git 远程地址、Token 与密钥；导出前必须显式确认脱敏预览并在分享前人工复核。
 
-详见 [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md) 与 [SECURITY.md](./SECURITY.md)。
+详见 [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md)、[SECURITY.md](./SECURITY.md) 与 [docs/SECURITY.md](./docs/SECURITY.md)。
 
 ## 仓库检查
 

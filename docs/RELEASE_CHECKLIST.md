@@ -1,0 +1,30 @@
+# 正式发布验收清单（Release Checklist & Definition of Done）
+
+本清单与最终交付标准（DoD）一一对应。**每一项必须基于真实运行产物与实际执行日志勾选，严禁跳过或虚构。**
+
+---
+
+## 1. 功能与数据完整性（DoD）
+
+- [ ] `T-201` ~ `T-210`：Rust 核心引擎（本地探测、JSONL/Zstd 解析、增量读取、异步总线、SQLite+FTS5、异常恢复、CLI）全部完成并接入真实数据
+- [ ] `T-301` ~ `T-307`：Tauri 2 桌面应用与 React 前端全部业务页面完成并接入真实后端（对话、时间线、工具链、命令结果、文件变更 Diff、错误重试、Raw 事件、子智能体树与关系图、实时监控与 Follow Tail、统计分析、全局/会话检索、脱敏导出、主题与设置、可选 3D）
+- [ ] 全界面零空按钮、零假数据、零占位伪造状态（未知指标清晰标注未知）
+
+## 2. 质量、安全与 UI/UX 验收
+
+- [ ] Rust 门禁：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿
+- [ ] 前端门禁：`npx tsc --noEmit`、`npm run lint`、`npm test`（Vitest）全绿
+- [ ] Playwright E2E 与多主题（Light/Dark）/ 多窗口尺寸（`1280×820`、`720×520`、`760×540`）视觉回归全绿
+- [ ] 实机启动桌面应用逐页人工/截图 UI 走查完成并修复所有发现问题
+- [ ] 性能实测达标：完成 10,000 条与 100,000 条事件压测，冷/热启动、空闲内存、CPU、搜索延迟与滚动帧率数据实测归档
+- [ ] 安全与隐私检查：`CODEX_HOME` 只读文件防写测试通过、工具入参藏匿密钥脱敏测试通过、零真实会话/密钥/绝对路径残留、`npm run check` & `git diff --check` 通过
+
+## 3. 清理、打包与正式发布
+
+- [ ] 清理无用代码、临时调试残留与冗余依赖
+- [ ] 完善中英文 `README.md` / `README.zh-CN.md`、安装使用指南与 `CHANGELOG.md`
+- [ ] 配置完整 GitHub Actions CI/CD 与 Release 自动化流水线
+- [ ] Windows `cargo tauri build` Release 构建成功，生成可执行文件（`.exe`）与 Windows 安装包
+- [ ] Windows 实机安装、冷启动、加载脱敏目录、核心流程操作与卸载完整验证通过
+- [ ] macOS / Linux 构建与兼容声明严格依据实际验证状态填写（未在本机实测平台不越界宣称已验证）
+- [ ] GitHub Releases 正式发布并核验资产下载可用性

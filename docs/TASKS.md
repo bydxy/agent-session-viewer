@@ -1,0 +1,55 @@
+# 持久化开发任务清单（Tasks）
+
+状态约定：`TODO`（待开发） | `IN_PROGRESS`（正在开发） | `REVIEW`（等待审查） | `TESTING`（正在测试） | `BLOCKED`（存在阻塞） | `DONE`（已通过验收）
+
+---
+
+## 阶段 1 — 规范基线（已完成）
+
+| 任务编号 | 任务名称 | 优先级 | 依赖关系 | 负责智能体 | 当前状态 | 修改文件 | 验收条件 | 测试结果 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `T-101` | 架构、Design System、安全/测试/多智能体规范基线建设 | P0 | - | Gemini + Codex | `DONE` | `AGENTS.md`, `GEMINI.md`, `docs/*`, `scripts/check-repository.mjs` | 15+ 规范文档一致性校验通过，无遗漏与冲突 | `npm run check` exit 0；`git diff --check` exit 0；Codex Round 4 `APPROVED` |
+
+---
+
+## 阶段 2 — `agent-core` 核心底座与 CLI（Wave 2A / 2B / 2C）
+
+| 任务编号 | 任务名称 | 优先级 | 依赖关系 | 负责智能体 | 当前状态 | 修改文件 | 验收条件 | 测试结果 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `T-201` | Rust Workspace 与冻结核心公共数据结构（`model.rs`） | P0 | `T-101` | Codex 01 | `TODO` | `Cargo.toml`, `crates/agent-core/Cargo.toml`, `crates/agent-core/src/lib.rs`, `crates/agent-core/src/model.rs`, `crates/agent-core/src/error.rs`, `crates/agent-cli/Cargo.toml` | 定义 `CanonicalEvent`（含 `extensions`/`raw`/`data`）、`SourceLocation`、`CompatibilityStatus`、`EventStatus`、`SessionSourceAdapter`、`CoreError` 及单测；无生产 `.unwrap()` | 待运行 |
+| `T-202` | 脱敏 Codex 测试样例集与压测生成工具（`fixtures/sanitized/`） | P0 | `T-201` | Codex 02 | `TODO` | `fixtures/sanitized/**` | 覆盖正常会话、工具调用、子智能体、Zstd 压缩、半行、`parse_error`、未知 `payload.type`、假密钥、`session_index.jsonl` 及确定性 10k/100k 生成脚本 | 待运行 |
+| `T-203` | `CODEX_HOME` 只读探测与文件枚举（`discovery.rs`） | P0 | `T-201, T-202` | Codex 01 | `TODO` | `crates/agent-core/src/discovery.rs`, `crates/agent-core/tests/discovery_*` | 支持环境变量与 `~/.codex` 回退；隔离 `TempDir` 测试；绝不写源文件；权限错误不伪装空列表 | 待运行 |
+| `T-204` | 版本化流式 JSONL / Zstd 解析与兼容降级（`parser/`） | P0 | `T-201, T-202` | Codex 02 | `TODO` | `crates/agent-core/src/parser/**`, `crates/agent-core/tests/parser_*` | 支持 `.jsonl`/`.jsonl.zst`、单行损坏发出 `parse_error`、未知字段进 `extensions`、子智能体/工具链/耗时/Token 解析 | 待运行 |
+| `T-205` | 物理隔离 SQLite + FTS5 可重建索引引擎（`index/`） | P0 | `T-201` | Codex 03 | `TODO` | `crates/agent-core/src/index/**`, `crates/agent-core/tests/index_*` | WAL 模式 + `events_fts(content='', detail='none')` + `file_state` 字节偏移增量 + 局部回读上下文 + 一键删库重建 | 待运行 |
+| `T-206` | 协议位置限定脱敏引擎与 JSON/Markdown 导出（`redact.rs`, `export.rs`） | P0 | `T-201` | Codex 09 | `TODO` | `crates/agent-core/src/redact.rs`, `crates/agent-core/src/export.rs`, 相关单测 | 工具入参藏匿密钥不可豁免；路径/Git 远端/账号/Secret 掩码；`preview_export` 与安全落盘 | 待运行 |
+| `T-207` | 真实统计聚合（Token/模型/工具/耗时/错误，`stats.rs`） | P1 | `T-201, T-204, T-205` | Codex 09 | `TODO` | `crates/agent-core/src/stats.rs`, 相关单测 | 全程消费真实规范事件与索引聚合，缺失字段明确标未知，禁止伪造数值 | 待运行 |
+| `T-208` | Tokio 文件监听、增量追尾与有界事件总线（`watcher.rs`） | P0 | `T-203, T-204, T-205` | Codex 04 | `TODO` | `crates/agent-core/src/watcher.rs`, 相关测试 | 防抖 + 半行缓冲 + 截断/轮转重建 + `byte_offset` 续读 `< 10ms` + 有界 MPSC 批处理 + `CancellationToken` | 待运行 |
+| `T-209` | `agent-cli` 命令行与显式本地 Web 只读服务 | P1 | `T-203..T-208` | Codex 01 | `TODO` | `crates/agent-cli/src/**` | `scan`/`search`/`export`/`doctor`/`rebuild-index`/`stats` 与 `--serve`（仅绑 `127.0.0.1` + 同源校验） | 待运行 |
+| `T-210` | 阶段 2 Rust 全量集成、只读防写守卫与 10k/100k 压测 | P0 | `T-201..T-209` | Codex 10 | `TODO` | `tests/rust/**`, `docs/PERFORMANCE.md` 实测记录 | `cargo fmt/clippy -D warnings/test` 全绿、源文件 hash/mtime 零变化、100k 建库无 OOM | 待运行 |
+
+---
+
+## 阶段 3 / 4 — Tauri 2 桌面宿主、Design System 组件库与全功能前端
+
+| 任务编号 | 任务名称 | 优先级 | 依赖关系 | 负责智能体 | 当前状态 | 修改文件 | 验收条件 | 测试结果 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `T-301` | `apps/desktop`（Tauri 2 薄宿主、窗口管理、Capabilities 与 IPC） | P0 | `T-208` | Codex 05 | `TODO` | `apps/desktop/src-tauri/**` | 单实例锁、WorkArea 校验窗口恢复、`1280×820`/`720×520` 缩放约束、自定义 Windows 标题栏按钮、最小权限 CSP、全套 IPC & `archive://updated` | 待运行 |
+| `T-302` | `packages/ui` 前端骨架、`--asv-*` Tokens 与 19 个公共组件 | P0 | `T-101` | Codex 06 | `TODO` | `package.json`, `tsconfig.json`, `packages/ui/**`, `apps/web/index.html` | 严格消费 `--asv-*`、Light/Dark 单帧切换、`--asv-dpx`/`--asv-scrollbar-w`、禁渐变/blur/左竖条/原生 select、19 个组件含单测 | 待运行 |
+| `T-303` | 前端类型契约、双端服务适配与全局状态/快捷键层 | P0 | `T-301, T-302` | Codex 07 | `TODO` | `apps/web/src/types/**`, `apps/web/src/services/**`, `apps/web/src/hooks/**` | `CanonicalEvent`/IPC 1:1 严格 TS 类型（无 `any`）、请求序号/Abort 防竞态、全局快捷键、应用设置持久化 | 待运行 |
+| `T-304` | 会话管理、全局与会话内 FTS5 检索与多条件筛选视图 | P0 | `T-302, T-303` | Codex 07 | `TODO` | `apps/web/src/features/sessions/**`, `apps/web/src/features/search/**` | 虚拟化 `Sidebar`、活跃/错误/只读状态、全局与会话内检索偏移高亮跳转、`CODEX_HOME` 选择与空态/错误态 | 待运行 |
+| `T-305` | 2D 时间线、多智能体调用链、工具耗时与 Diff/Code/Raw 检查器 | P0 | `T-302, T-303` | Codex 08 | `TODO` | `apps/web/src/features/timeline/**`, `apps/web/src/features/agents/**`, `apps/web/src/features/inspector/**` | `TanStack Virtual` 万级/十万级 2D 时间线、Follow Tail 防跳动、错误重试跳转、子智能体树与关系图、按需拉取 `raw` JSON 与 Diff 对比 | 待运行 |
+| `T-306` | 数据统计仪表盘、设置面板与脱敏导出预览工作流 | P1 | `T-302, T-303` | Codex 09 | `TODO` | `apps/web/src/features/analytics/**`, `apps/web/src/features/settings/**`, `apps/web/src/features/export/**` | Token/模型/工具/耗时/错误统计、文件变更分析、主题/字号/减动效设置、导出脱敏预览弹窗与用户显式写入 | 待运行 |
+| `T-307` | 可插拔按需懒加载 3D 空间视图 | P2 | `T-305` | Codex 08 | `TODO` | `packages/ui/src/timeline3d/**`, `apps/web/src/features/view3d/**` | 动态 `import()` 分包不拖累首屏；严格只读消费 `CanonicalEvent[]`；无 WebGL 自动回退 2D | 待运行 |
+
+---
+
+## 阶段 5 — 自动化保障、实机视觉打磨、压测优化与正式发布
+
+| 任务编号 | 任务名称 | 优先级 | 依赖关系 | 负责智能体 | 当前状态 | 修改文件 | 验收条件 | 测试结果 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `T-401` | 前端单测、跨层守卫、Playwright E2E 与多主题多分辨率视觉回归 | P0 | `T-301..T-306` | Codex 10 | `TODO` | `tests/e2e/**`, `packages/ui/**/*.test.*`, `apps/web/**/*.test.*` | `tsc --noEmit`、ESLint、Vitest、IPC 契约守卫、Playwright Light/Dark & `1280×820`/`720×520`/`760×540` 全绿 | 待运行 |
+| `T-402` | 实机启动桌面/Web 应用逐页 UI/UX 审查与多轮视觉调优 | P0 | `T-401` | Gemini + Codex 06/08 | `TODO` | 视觉微调涉及的组件/样式文件 | 真实运行 Tauri 桌面端与截图复核所有 UI 细节清单并修完所有视觉瑕疵 | 待运行 |
+| `T-403` | 10k / 100k 大规模性能压测（启动/内存/CPU/滚动/搜索）与深度优化 | P0 | `T-401` | Codex 03/04/10 | `TODO` | 性能优化涉及模块、`docs/PERFORMANCE.md` 实测数据 | 真实实测满足并优于基线（TTI `<600ms`、RSS `<180MB`、搜索 `<150ms`、60fps），记录优化前后实测对比 | 待运行 |
+| `T-501` | 代码/依赖清理、CI/CD 完善与全套正式文档/更新日志定稿 | P0 | `T-402, T-403` | Codex 05/10 | `TODO` | `.github/workflows/**`, `README*.md`, `docs/CHANGELOG.md`, `docs/DEVELOPMENT.md` | 无冗余代码/依赖；CI 覆盖全量门禁；安装使用文档完整；全套回归测试零失败 | 待运行 |
+| `T-502` | Windows Release 构建、`exe`/安装包生成及实机安装运行卸载验证 | P0 | `T-501` | Codex 05 + Gemini | `TODO` | 构建配置、`apps/desktop/src-tauri/tauri.conf.json` | `cargo tauri build` 成功，生成安装包与可执行文件，并在本机实测启动/脱敏加载/导出/卸载 | 待运行 |
+| `T-503` | GitHub 仓库最终同步、Release 创建与发布产物校验 | P0 | `T-502` | Gemini | `TODO` | Git Tag, GitHub Release, `docs/RELEASE_CHECKLIST.md` | 验证远程发布页与安装包下载可用，[RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md) 全部勾选闭环 | 待运行 |
