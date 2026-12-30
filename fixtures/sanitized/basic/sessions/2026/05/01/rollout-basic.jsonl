@@ -1,0 +1,16 @@
+{"type":"session_meta","payload":{"session_id":"session-basic-001","started_at":"2026-05-01T09:00:00Z","cli_version":"fixture-cli-0.1","model_provider":"fixture-provider","source":"sanitized-fixture"}}
+{"type":"turn_context","payload":{"turn_id":"turn-basic-001","session_id":"session-basic-001","sequence":1,"cwd":"/<USER_HOME>/workspace/demo-app","approval_policy":"on-request"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Inspect the demo fixture and summarize its status."}]}}
+{"type":"response_item","payload":{"type":"reasoning","id":"reasoning-basic-001","summary":"Review the fixture metadata and run a read-only inspection."}}
+{"type":"response_item","payload":{"type":"function_call","name":"read_file","call_id":"call-basic-read","arguments":"{\"path\":\"/<USER_HOME>/workspace/demo-app/README.md\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"call-basic-read","output":"Fixture README loaded successfully.","status":"completed"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec_command","call_id":"call-basic-exec","arguments":{"command":"printf \"fixture-check\\n\"","workdir":"/<USER_HOME>/workspace/demo-app","timeout_ms":1000}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","name":"exec_command","call_id":"call-basic-exec","output":"fixture-check\n","exit_code":0}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"call-basic-patch","arguments":{"patch":"*** Begin Patch\n*** Update File: src/demo.ts\n@@\n-export const status = \"old\";\n+export const status = \"fixture\";\n*** End Patch","workdir":"/<USER_HOME>/workspace/demo-app"}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","name":"apply_patch","call_id":"call-basic-patch","output":"Applied sanitized fixture patch.","exit_code":0}}
+{"type":"token_usage_record","payload":{"turn_id":"turn-basic-001","input_tokens":42,"output_tokens":28,"total_tokens":70,"cached_input_tokens":4}}
+{"type":"event_msg","payload":{"type":"task_started","task_id":"task-basic-001","message":"Fixture inspection started."}}
+{"type":"event_msg","payload":{"type":"item_completed","item_id":"item-basic-001","item_type":"tool_call","status":"completed"}}
+{"type":"event_msg","payload":{"type":"token_count","input_tokens":42,"output_tokens":28,"total_tokens":70}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The sanitized demo fixture is ready and the read-only inspection completed."}]}}
+{"type":"event_msg","payload":{"type":"task_complete","task_id":"task-basic-001","status":"completed","summary":"Fixture inspection completed."}}

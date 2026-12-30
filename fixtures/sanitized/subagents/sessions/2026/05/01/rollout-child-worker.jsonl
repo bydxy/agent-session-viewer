@@ -1,0 +1,8 @@
+{"type":"session_meta","payload":{"session_id":"session-child-worker-001","parent_session_id":"session-parent-001","agent_id":"agent-child-worker","started_at":"2026-05-01T10:00:01Z","cli_version":"fixture-cli-0.1"}}
+{"type":"turn_context","payload":{"turn_id":"turn-child-001","session_id":"session-child-worker-001","parent_turn_id":"turn-parent-001","agent_depth":1}}
+{"type":"response_item","payload":{"type":"agent_message","agent_id":"agent-child-worker","parent_session_id":"session-parent-001","turn_id":"turn-child-001","message":"Child worker started the independent fixture check.","session_id":"session-child-worker-001"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec_command","call_id":"call-child-001","arguments":{"command":"printf \"child-result\\n\"","workdir":"/<USER_HOME>/workspace/demo-app"}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","name":"exec_command","call_id":"call-child-001","output":"child-result\n","exit_code":0}}
+{"type":"event_msg","payload":{"type":"item_completed","item_id":"item-child-001","item_type":"agent_message","status":"completed"}}
+{"type":"response_item","payload":{"type":"agent_message","agent_id":"agent-child-worker","parent_session_id":"session-parent-001","turn_id":"turn-child-001","message":"Child worker reported success to the parent.","session_id":"session-child-worker-001"}}
+{"type":"event_msg","payload":{"type":"task_complete","task_id":"task-child-001","status":"completed"}}
