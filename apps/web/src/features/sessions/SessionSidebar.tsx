@@ -1,0 +1,131 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Input, List, Sidebar, Tabs, Tooltip } from '@asv/ui';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import type { AppStateDto, CompatibilityStatus, SessionStatus, SessionSummary } from '../../types';
+import type { SessionViewerClient } from '../../services/client';
+import './sessions.css';
+
+export interface SessionSidebarProps {
+  client: SessionViewerClient;
+  selectedSessionId?: string;
+  onSelectSession?: (sessionId: string) => void;
+  width?: number;
+}
+
+type StatusFilter = 'all' | SessionStatus;
+type CompatibilityFilter = 'all' | 'degraded' | 'parse-error';
+
+const statusLabels: Record<StatusFilter, string> = { all: 'All', active: 'Active', error: 'Error', completed: 'Completed', unknown: 'Unknown' };
+const statusForSidebar = (status: SessionStatus): 'neutral' | 'running' | 'success' | 'error' => status === 'active' ? 'running' : status === 'completed' ? 'success' : status === 'error' ? 'error' : 'neutral';
+const compatibilityLabel = (compatibility: CompatibilityStatus): string => compatibility === 'parse-error' ? 'Parse error' : compatibility;
+const isDegraded = (compatibility: CompatibilityStatus): boolean => compatibility === 'partial' || compatibility === 'unknown' || compatibility === 'parse-error' || compatibility === 'unsupported';
+const isPartialUnknown = (compatibility: CompatibilityStatus): boolean => compatibility === 'partial' || compatibility === 'unknown';
+const formatUpdated = (value: string | null): string => value ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value)) : 'No timestamp';
+const formatError = (error: unknown): string => error instanceof Error ? error.message : 'Unable to read sessions.';
+
+const filterSessions = (sessions: SessionSummary[], query: string, status: StatusFilter, compatibility: CompatibilityFilter): SessionSummary[] => {
+  const normalized = query.trim().toLowerCase();
+  return sessions.filter((session) => {
+    const matchesQuery = !normalized || [session.title, session.id, session.cwd_display, session.source_file].some((value) => value.toLowerCase().includes(normalized));
+    const matchesStatus = status === 'all' || session.status === status;
+    const matchesCompatibility = compatibility === 'all' || (compatibility === 'parse-error' ? session.compatibility === 'parse-error' : isPartialUnknown(session.compatibility));
+    return matchesQuery && matchesStatus && matchesCompatibility;
+  });
+};
+
+const loadAllSessions = async (client: SessionViewerClient, signal: AbortSignal): Promise<SessionSummary[]> => {
+  const result: SessionSummary[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.listSessions({ limit: 200, ...(cursor ? { cursor } : {}) }, signal);
+    result.push(...page.sessions);
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  return result;
+};
+
+export function SessionSidebar({ client, selectedSessionId, onSelectSession, width = 260 }: SessionSidebarProps): React.JSX.Element {
+  const [appState, setAppState] = useState<AppStateDto | undefined>();
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState<StatusFilter>('all');
+  const [compatibility, setCompatibility] = useState<CompatibilityFilter>('all');
+  const [error, setError] = useState<unknown>();
+  const [loading, setLoading] = useState(true);
+  const [retryToken, setRetryToken] = useState(0);
+  const [collapsed, setCollapsed] = useState(false);
+  const requestRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async (): Promise<void> => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setLoading(true);
+    setError(undefined);
+    try {
+      const [state, loaded] = await Promise.all([client.getAppState(controller.signal), loadAllSessions(client, controller.signal)]);
+      if (controller.signal.aborted) return;
+      setAppState(state);
+      setSessions(loaded);
+      if (state.diagnostics.last_error) setError(new Error(state.diagnostics.last_error));
+    } catch (reason: unknown) {
+      if (!controller.signal.aborted) setError(reason);
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => { void load(); return () => requestRef.current?.abort(); }, [load, retryToken]);
+
+  useEffect(() => {
+    let unsubscribe: (() => void) | undefined;
+    void client.subscribeArchiveUpdates((batch) => {
+      if (batch.added_sessions > 0 || batch.updated_session_ids.length > 0 || batch.new_events > 0) void load();
+    }).then((cleanup) => { unsubscribe = cleanup; }).catch(() => undefined);
+    return () => unsubscribe?.();
+  }, [client, load]);
+
+  const filtered = useMemo(() => filterSessions(sessions, query, status, compatibility), [sessions, query, status, compatibility]);
+  const virtualizer = useVirtualizer({ count: filtered.length, getScrollElement: () => scrollRef.current, estimateSize: () => 70, overscan: 8 });
+  const virtualItems = virtualizer.getVirtualItems();
+  const rows = virtualItems.length > 0 ? virtualItems : filtered.slice(0, 50).map((_, index) => ({ index, key: index, start: index * 70, size: 70, lane: 0 }));
+  const diagnostics = appState?.diagnostics;
+  const coldStart = !loading && !error && sessions.length === 0 && !appState?.codex_home_display;
+  const explicitError = error ?? (diagnostics?.last_error ? new Error(diagnostics.last_error) : undefined);
+
+  const footer = <div className="session-sidebar-footer-content">
+    {!collapsed ? <div className="session-sidebar-body">
+      <div className="session-sidebar-controls">
+        <Input aria-label="Search sessions" placeholder="Search sessions" value={query} onChange={(event) => setQuery(event.target.value)} clearable onClear={() => setQuery('')} />
+        <Tabs items={Object.entries(statusLabels).map(([id, label]) => ({ id, label }))} value={status} onChange={(id) => setStatus(id as StatusFilter)} />
+        <div className="session-compatibility-filters" role="group" aria-label="Compatibility filter">
+          {(['all', 'degraded', 'parse-error'] as const).map((value) => <Button key={value} size="sm" variant={compatibility === value ? 'secondary' : 'ghost'} aria-pressed={compatibility === value} onClick={() => setCompatibility(value)}>{value === 'all' ? 'All' : value === 'degraded' ? 'Partial & Unknown' : 'Parse Errors'}</Button>)}
+        </div>
+      </div>
+      {appState?.indexing_in_progress ? <div className="session-indexing" role="status"><span className="session-indexing-dot" aria-hidden="true" /> Indexing in progress · {sessions.length} loaded</div> : null}
+      {explicitError ? <div className="session-error-state" role="alert"><strong>Unable to load sessions</strong><span>{formatError(explicitError)}</span><div className="session-error-actions"><Button size="sm" variant="secondary" onClick={() => setRetryToken((value) => value + 1)}>Retry</Button><Button size="sm" variant="ghost" onClick={() => { void client.openCodexHome(); }}>Open Folder</Button></div></div> : null}
+      {coldStart ? <div className="session-empty-state"><strong>Select CODEX_HOME</strong><span>Choose a local Codex directory to start reading sessions.</span><span className="session-read-only-banner">Read-Only · local files stay on this device</span><Button size="md" variant="primary" onClick={() => { void client.selectCodexHome().then(() => setRetryToken((value) => value + 1)); }}>Select CODEX_HOME</Button></div> : null}
+      {!explicitError && !coldStart && loading && sessions.length === 0 ? <div className="session-loading" role="status">Loading sessions…</div> : null}
+      {!explicitError && !coldStart && !loading && filtered.length === 0 ? <List items={[]} renderItem={() => null} empty={<div className="session-empty-state session-empty-filtered"><strong>No matching sessions</strong><span>Adjust the search or filters to see more sessions.</span></div>} /> : null}
+      <div ref={scrollRef} className="session-virtual-scroll" role="list" aria-label="Session list">
+        <div className="session-virtual-spacer" style={{ height: `${virtualizer.getTotalSize() || rows.length * 70}px` }}>
+          {rows.map((virtualRow) => {
+            const current = filtered[virtualRow.index];
+            if (!current) return null;
+            return <div key={current.id} className="session-virtual-row" style={{ transform: `translateY(${virtualRow.start}px)` }}>
+              <Tooltip content={<span>{current.cwd_display}<br />{current.source_file}</span>}><button type="button" className={`session-row${current.id === selectedSessionId ? ' is-selected' : ''}`} role="listitem" onClick={() => onSelectSession?.(current.id)} aria-label={`${current.title} ${statusLabels[current.status]}`}>
+                <span className={`session-status-dot is-${statusForSidebar(current.status)}`} aria-hidden="true">{current.status === 'error' ? '×' : ''}</span>
+                <span className="session-row-copy"><strong>{current.title}</strong><span className="session-row-meta"><span className="session-status-badge">{statusLabels[current.status]}</span>{isDegraded(current.compatibility) ? <span className="session-compatibility-badge">{compatibilityLabel(current.compatibility)}</span> : null}</span><small>{current.event_count} events · {formatUpdated(current.updated_at)}</small></span>
+              </button></Tooltip>
+            </div>;
+          })}
+        </div>
+      </div>
+    </div> : null}
+    <div className="session-sidebar-home" title={appState?.codex_home_display ?? 'CODEX_HOME not selected'}>{appState?.codex_home_display ?? 'CODEX_HOME not selected'}</div>
+    <div className="session-sidebar-footer-row"><span className="session-read-only"><span aria-hidden="true">●</span> Read-Only</span><Button size="sm" variant="ghost" onClick={() => { void client.rebuildIndex(); }}>Rebuild Index</Button></div>
+  </div>;
+
+  return <Sidebar items={[]} width={width} collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)} footer={footer} className="session-sidebar" />;
+}

@@ -1,0 +1,19 @@
+.global-search-panel { display: flex; flex-direction: column; min-width: 0; gap: var(--asv-space-2); color: var(--asv-text-primary); }
+.global-search-input { min-width: 180px; }
+.search-filter-bar { display: flex; flex-wrap: wrap; gap: var(--asv-space-2); padding: var(--asv-space-2); border: var(--asv-border-width) solid var(--asv-border-subtle); border-radius: var(--asv-radius-md); background: var(--asv-bg-subtle); }
+.search-filter-group { display: flex; align-items: center; gap: var(--asv-space-1); min-width: 0; }
+.search-filter-group > span { color: var(--asv-text-muted); font-size: var(--asv-text-xs); }
+.search-filter-options { display: flex; flex-wrap: wrap; gap: var(--asv-space-0-5); }
+.search-filter-options .asv-button { min-height: 22px; font-size: var(--asv-text-xs); }
+.search-hit-list { display: flex; flex-direction: column; overflow: hidden; border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-lg); background: var(--asv-bg-surface); }
+.search-hit { display: flex; flex-direction: column; align-items: stretch; gap: var(--asv-space-1); padding: var(--asv-space-3); border: 0; border-top: var(--asv-border-width) solid var(--asv-border-subtle); background: transparent; color: var(--asv-text-primary); text-align: start; cursor: pointer; }
+.search-hit:first-child { border-top: 0; }
+.search-hit:hover { background: var(--asv-bg-subtle); }
+.search-hit-head { display: flex; align-items: center; gap: var(--asv-space-1); font-size: var(--asv-text-xs); }
+.search-hit-kind, .search-hit-actor, .search-hit-compatibility { padding: var(--asv-space-0-5) var(--asv-space-1); border-radius: var(--asv-radius-xs); background: var(--asv-bg-control); color: var(--asv-text-secondary); }
+.search-hit-compatibility { background: var(--asv-status-warning-soft); color: var(--asv-status-warning); }
+.search-hit-snippet { line-height: 1.45; user-select: text; }
+.search-hit-snippet mark { border-radius: var(--asv-radius-xs); background: var(--asv-accent-soft); color: var(--asv-text-primary); }
+.search-hit-source { color: var(--asv-text-muted); font-family: var(--asv-font-mono); font-size: var(--asv-text-xs); font-variant-numeric: var(--asv-num-variant); user-select: text; }
+.search-state { padding: var(--asv-space-4); color: var(--asv-text-muted); font-size: var(--asv-text-sm); }
+.search-error { color: var(--asv-status-danger); }
