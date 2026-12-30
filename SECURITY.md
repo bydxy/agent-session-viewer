@@ -1,16 +1,14 @@
-# 安全说明
+# Security Policy
 
-agent会话展示处理本机 Codex 会话，其中可能包含源代码、命令输出、绝对路径、系统指令和敏感信息。
+Agent Session Viewer processes local Codex logs that may contain source code, shell commands, workspace paths, and credentials.
 
-## 默认安全行为
+## Core Safeguards
 
-- 只读打开 Codex 文件
-- 默认本地运行
-- 不上传原始会话
-- 导出前提供脱敏模式
-- 原始内容按不可信文本展示
-- 不自动执行会话中的命令
+- **Read-only source access**: Codex data files are never modified, truncated, or deleted.
+- **Local-only processing**: No background telemetry or automatic remote uploads.
+- **Untrusted text rendering**: Logged commands, tool arguments, and outputs are rendered strictly as text and are never executed.
+- **Redacted exports**: Paths, account IDs, Git remotes, tokens, and secrets are scrubbed before export. Manual review before sharing exported files is still recommended.
 
-## 报告安全问题
+## Reporting a Vulnerability
 
-请不要在公开 Issue 中粘贴真实会话、Token、密钥或患者数据。可以通过 GitHub 私下联系维护者，或者先使用脱敏 fixture 复现。
+Do not paste real Codex sessions, API keys, or private workspace logs into public issues. Report security concerns privately to the repository maintainer with a minimal, sanitized reproduction.

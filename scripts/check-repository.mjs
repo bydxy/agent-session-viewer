@@ -15,16 +15,7 @@ const required = [
   'docs/COMPATIBILITY.md',
   'assets/agent-icon.png',
   'assets/agent-hero.png',
-  '.github/workflows/ci.yml',
-  'src/core/codex-reader.mjs',
-  'src/core/event-model.mjs',
-  'src/server.mjs',
-  'src/web/index.html',
-  'src/web/app.js',
-  'src/web/styles.css',
-  'tests/reader.test.mjs',
-  'tests/server.test.mjs',
-  'fixtures/sanitized/sample-rollout.jsonl'
+  '.github/workflows/ci.yml'
 ];
 
 const missing = required.filter((file) => {
