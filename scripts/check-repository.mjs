@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const required = [
   'README.md',
+  'README.zh-CN.md',
   'LICENSE',
   'AGENTS.md',
   'CONTRIBUTING.md',
@@ -28,6 +29,7 @@ if (missing.length > 0) {
 }
 
 const readme = readFileSync(resolve(root, 'README.md'), 'utf8');
+const readmeZh = readFileSync(resolve(root, 'README.zh-CN.md'), 'utf8');
 const license = readFileSync(resolve(root, 'LICENSE'), 'utf8');
 for (const marker of ['agent会话展示', 'Codex', 'MIT License']) {
   if (!readme.includes(marker)) {
@@ -39,5 +41,12 @@ if (!license.includes('Permission is hereby granted')) {
   console.error('LICENSE is not the expected MIT license text');
   process.exit(1);
 }
+for (const marker of ['agent会话展示', 'Codex', 'MIT License']) {
+  if (!readmeZh.includes(marker)) {
+    console.error('README.zh-CN.md is missing marker: ' + marker);
+    process.exit(1);
+  }
+}
 
-console.log(`Repository checks passed. Verified ${required.length} required files.`);
+console.log(`Repository checks passed. Verified ${required.length} required files and bilingual README markers.`);
+
