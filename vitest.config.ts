@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      '@asv/ui/timeline3d': fileURLToPath(new URL('./packages/ui/src/timeline3d/index.ts', import.meta.url)),
       '@asv/ui': fileURLToPath(new URL('./packages/ui/src/index.ts', import.meta.url)),
     },
   },

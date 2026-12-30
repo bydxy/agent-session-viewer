@@ -12,9 +12,10 @@ import { EventInspectorPanel } from './features/inspector';
 import { AnalyticsDashboard } from './features/analytics';
 import { SettingsDialog } from './features/settings';
 import { ExportPreviewDialog } from './features/export';
+import { Timeline3DView } from './features/view3d';
 import './App.css';
 
-export type WorkspaceView = 'timeline' | 'agents' | 'analytics';
+export type WorkspaceView = 'timeline' | 'agents' | 'analytics' | 'view3d';
 
 export interface AppProps {
   client?: SessionViewerClient;
@@ -377,6 +378,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
     { id: 'timeline', label: 'Timeline' },
     { id: 'agents', label: 'Agents' },
     { id: 'analytics', label: 'Analytics' },
+    { id: 'view3d', label: '3D' },
   ];
 
   const handleJump = (sessionId: string, eventId: string): void => {
@@ -495,6 +497,28 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
                 activeSession={detailQuery.data ?? null}
                 onEventJump={handleJump}
               />
+            ) : null}
+
+            {view === 'view3d' ? (
+              selectedSessionId ? (
+                <Timeline3DView
+                  events={loadedEvents}
+                  selectedEventId={selectedEvent?.id ?? null}
+                  onSelectEvent={(eventId) => {
+                    const matched = loadedEvents.find((item) => item.id === eventId);
+                    if (matched) {
+                      setSelectedEvent(matched);
+                      setInspectorOpen(true);
+                    }
+                  }}
+                  onFallbackTo2D={() => setView('timeline')}
+                />
+              ) : (
+                <section className="asv-empty-center">
+                  <h2>No session selected</h2>
+                  <p>Select a session to explore its spatial 3D event timeline.</p>
+                </section>
+              )
             ) : null}
           </div>
         </main>

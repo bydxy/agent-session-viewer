@@ -7,6 +7,7 @@
     "types":  "./src/index.ts",
     "exports":  {
                     ".":  "./src/index.ts",
+                    "./timeline3d":  "./src/timeline3d/index.ts",
                     "./tokens.css":  "./src/tokens/tokens.css",
                     "./components.css":  "./src/components/components.css",
                     "./components/*":  "./src/components/*.ts",

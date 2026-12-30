@@ -93,7 +93,13 @@ describe('App integrated workbench', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
     await waitFor(() => expect(screen.getByText('Model usage')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Timeline' }));
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    fireEvent.click(screen.getByRole('tab', { name: '3D' }));
+    await waitFor(() => expect(screen.getByText(/WebGL unavailable/i)).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Switch back to 2D Timeline' }));
+    getContext.mockRestore();
+    await waitFor(() => expect(screen.getAllByText('Verify full workbench integration').length).toBeGreaterThanOrEqual(1));
+
     fireEvent.click(screen.getByRole('button', { name: 'Export session' }));
     await waitFor(() => expect(screen.getByText(/review the redacted preview manually/i)).toBeTruthy());
     expect(exportSpy).not.toHaveBeenCalled();

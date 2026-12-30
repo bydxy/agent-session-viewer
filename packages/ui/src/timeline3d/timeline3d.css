@@ -1,0 +1,11 @@
+.asv-timeline3d-canvas-shell { position: relative; display: flex; min-height: 360px; flex: 1; overflow: hidden; border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-lg); background: var(--asv-bg-canvas); color: var(--asv-text-primary); }
+.asv-timeline3d-canvas { display: block; width: 100%; min-height: 360px; flex: 1; cursor: grab; touch-action: none; }
+.asv-timeline3d-canvas:active { cursor: grabbing; }
+.asv-timeline3d-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.asv-timeline3d-label { position: absolute; max-width: 180px; padding: var(--asv-space-0-5) var(--asv-space-1); transform: translate(8px, -50%); overflow: hidden; border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-xs); background: var(--asv-bg-surface); color: var(--asv-text-primary); font-size: var(--asv-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.asv-timeline3d-fallback { display: flex; min-height: 240px; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--asv-space-2); padding: var(--asv-space-8); border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-lg); background: var(--asv-bg-subtle); color: var(--asv-text-primary); text-align: center; }
+.asv-timeline3d-fallback strong { font-size: var(--asv-text-md); font-weight: var(--asv-weight-semibold); }
+.asv-timeline3d-fallback span { max-width: 420px; color: var(--asv-text-secondary); font-size: var(--asv-text-sm); line-height: var(--asv-leading-normal); }
+.asv-timeline3d-fallback button { min-height: 28px; margin-top: var(--asv-space-1); padding: 0 var(--asv-space-3); border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-md); background: var(--asv-bg-control); color: var(--asv-text-primary); font-size: var(--asv-text-sm); cursor: pointer; }
+.asv-timeline3d-fallback button:hover { background: var(--asv-bg-control-hover); }
+@media (prefers-reduced-motion: reduce) { .asv-timeline3d-canvas { cursor: default; } }

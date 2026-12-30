@@ -7,7 +7,13 @@
 ## [Unreleased]
 
 ### Added
+- `T-307`：通过 `@asv/ui/timeline3d` 子路径导出与动态 `import()` 分包合入可插拔 3D 空间时间线视图（支持无 WebGL 自动回退 2D、`data-theme` 实时取色同步、Windows HiDPI 百分比标签定位与不可见休眠）。
+- 主工作台集成（`App.tsx`）：接入三栏自适应布局、`960px`/`1120px` 抽屉/停靠响应、Windows 44px 无边框窗口控制、快捷键与非伪造冷启状态页，并打通 `Timeline` / `Agents` / `Analytics` / `3D` 四视图切换。
+- `T-208`：实现 Tokio 防抖监听与增量追尾引擎（`crates/agent-core/src/watcher.rs`），支持半行缓冲、截断/轮转重建、有界事件总线与优雅停机。
 - `T-304`：实现虚拟化会话侧边栏 `SessionSidebar`（冷启动/索引中/显式错误/只读页脚）与防竞态全局/会话内 FTS5 搜索面板 `GlobalSearchPanel`。
+
+### Fixed
+- 修复 SQLite FTS5 `detail='none'` 在检索含 `_` / `-` 复合标识符时报错问题：按词元切分并显式引号 `" AND "` 构造 FTS 查询表达式（`crates/agent-core/src/index/mod.rs`）。
 - `T-306`：实现真实统计与文件变更看板 `AnalyticsDashboard`、设置中心 `SettingsPanel`（全自定义 `Select`）与强制脱敏预览确认导出流 `ExportPreviewDialog`。
 - `T-305`：实现 2D `@tanstack/react-virtual` 动态测量虚拟时间线 `TimelineWorkspace`（含 Follow Tail 防跳动与大文本折叠）、多智能体调用链 `MultiAgentPanel` 及按需懒加载 Raw JSON 检查器 `EventInspectorPanel`。
 - `T-204`：实现版本化流式 JSONL/Zstd 解析引擎（`crates/agent-core/src/parser/mod.rs`），支持 8MB 单行上限保护、唯一工具输出事件 ID 消除主键冲突、增量偏移续读 `parse_rollout_incremental_with_session`、顶层 `timestamp` 与 `token_count.info` 变体识别及半行/`parse_error`/未知字段保留。
