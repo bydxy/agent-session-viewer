@@ -269,3 +269,58 @@ fn chunked_large_sync_and_append_match_full_state() {
     assert_eq!(stats.total_errors, 1);
     assert_eq!(stats.token_total, Some(40));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_watcher_start_is_nonblocking_and_streams_batches_until_done() {
+    let home = make_home();
+    let db_dir = TempDir::new().expect("db dir");
+    for idx in 0..12_usize {
+        let dir = home
+            .path()
+            .join(format!("sessions/2026/05/{:02}", (idx % 20) + 1));
+        fs::create_dir_all(&dir).expect("session dir");
+        let file = dir.join(format!("rollout-{idx:02}.jsonl"));
+        let content = format!(
+            "{{\"type\":\"session_meta\",\"timestamp\":\"2026-05-{:02}T01:00:00Z\",\"payload\":{{\"id\":\"stream-sess-{idx:02}\",\"cwd\":\"/<USER_HOME>/demo\"}}}}\n{{\"type\":\"response_item\",\"timestamp\":\"2026-05-{:02}T01:00:01Z\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"item {idx}\"}}]}}}}\n",
+            (idx % 20) + 1,
+            (idx % 20) + 1
+        );
+        fs::write(&file, content.as_bytes()).expect("write rollout");
+    }
+
+    let db = db_dir.path().join("index.sqlite");
+    let start = Instant::now();
+    let (watcher, mut updates) = ArchiveWatcher::start(
+        home.path().to_path_buf(),
+        db.clone(),
+        WatcherConfig::default(),
+    )
+    .await
+    .expect("start watcher nonblocking");
+    assert!(
+        start.elapsed() < Duration::from_millis(250),
+        "ArchiveWatcher::start must return quickly without blocking on initial scan"
+    );
+
+    let mut seen_sessions = 0_u64;
+    let mut finished = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_secs(2), updates.recv()).await
+        {
+            seen_sessions += batch.added_sessions;
+            if !batch.indexing_in_progress {
+                finished = true;
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    assert!(finished, "watcher must deliver completion batch");
+    assert_eq!(seen_sessions, 12);
+
+    let store = IndexStore::open(&db, CODEX_PARSER_VERSION).expect("open reader");
+    assert_eq!(store.all_session_summaries().expect("summaries").len(), 12);
+    watcher.shutdown().await.expect("shutdown");
+}

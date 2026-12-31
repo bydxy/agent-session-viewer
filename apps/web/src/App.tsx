@@ -13,6 +13,7 @@ import { AnalyticsDashboard } from './features/analytics';
 import { SettingsDialog } from './features/settings';
 import { ExportPreviewDialog } from './features/export';
 import { Timeline3DView } from './features/view3d';
+import { LanguageProvider, translate, type MessageKey } from './i18n';
 import './App.css';
 
 export type WorkspaceView = 'timeline' | 'agents' | 'analytics' | 'view3d';
@@ -167,6 +168,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
 
   const {
     preferences,
+    setLanguage,
     setTheme,
     setReducedMotionPreference,
     setUiScale,
@@ -174,6 +176,15 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
     setInspectorWidth,
     setFollowTail,
   } = useAppPreferences();
+
+  const t = useCallback(
+    (key: MessageKey, vars?: Record<string, string | number>): string =>
+      translate(preferences.language, key, vars),
+    [preferences.language],
+  );
+  const toggleLanguage = useCallback(() => {
+    setLanguage(preferences.language === 'en' ? 'zh-CN' : 'en');
+  }, [preferences.language, setLanguage]);
 
   const [viewportWidth, setViewportWidth] = useState(detectViewportWidth);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -230,7 +241,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
   }, [setInspectorWidth]);
 
   const detailParams = useMemo(
-    () => (selectedSessionId ? { session_id: selectedSessionId, offset: detailOffset, limit: 400 } : null),
+    () => (selectedSessionId ? { session_id: selectedSessionId, offset: detailOffset, limit: 120 } : null),
     [selectedSessionId, detailOffset],
   );
 
@@ -251,17 +262,36 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
   const { refetch: refetchStats } = statsQuery;
   const selectedSessionIdRef = useRef<string | null>(selectedSessionId);
   selectedSessionIdRef.current = selectedSessionId;
+  const viewRef = useRef<WorkspaceView>(view);
+  viewRef.current = view;
+  const compactRef = useRef<boolean>(compactWindow);
+  compactRef.current = compactWindow;
+  const lastStatsRefreshRef = useRef<number>(0);
 
   useEffect(() => {
     if (!client) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    let compactTimer: number | undefined;
     void client.subscribeArchiveUpdates((batch) => {
-      if (batch.added_sessions > 0 || batch.new_events > 0 || batch.updated_session_ids.length > 0) {
-        refetchStats();
+      if (disposed) return;
+      setAppState((current) => (current ? { ...current, indexing_in_progress: batch.indexing_in_progress } : current));
+      const hasChanges = batch.added_sessions > 0 || batch.new_events > 0 || batch.updated_session_ids.length > 0;
+      if (hasChanges || !batch.indexing_in_progress) {
+        const now = Date.now();
+        if (!batch.indexing_in_progress || viewRef.current === 'analytics' || now - lastStatsRefreshRef.current >= 2000) {
+          lastStatsRefreshRef.current = now;
+          refetchStats();
+        }
         const currentId = selectedSessionIdRef.current;
-        if (currentId && (batch.updated_session_ids.includes(currentId) || batch.new_events > 0)) {
+        if (currentId && batch.updated_session_ids.includes(currentId)) {
           refetchDetail();
+        }
+        if (compactRef.current && compactTimer === undefined) {
+          compactTimer = window.setTimeout(() => {
+            compactTimer = undefined;
+            if (!disposed) setRefreshToken((token) => token + 1);
+          }, batch.indexing_in_progress ? 500 : 0);
         }
       }
     }).then((cleanup) => {
@@ -270,6 +300,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
     }).catch(() => undefined);
     return () => {
       disposed = true;
+      if (compactTimer !== undefined) window.clearTimeout(compactTimer);
       unlisten?.();
     };
   }, [client, refetchDetail, refetchStats]);
@@ -327,8 +358,8 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
     setRefreshToken((token) => token + 1);
     refetchDetail();
     refetchStats();
-    setToast({ message: 'Rescanned local Codex archive.', kind: 'info' });
-  }, [client, refetchDetail, refetchStats]);
+    setToast({ message: t('refresh'), kind: 'info' });
+  }, [client, refetchDetail, refetchStats, t]);
 
   const handleEscape = useCallback(() => {
     if (exportOpen) { setExportOpen(false); return; }
@@ -379,24 +410,28 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
 
   if (!client) {
     return (
-      <div className="asv-app-root">
-        <Toolbar className="asv-app-toolbar" data-tauri-drag-region>
-          <div className="asv-toolbar-left" data-tauri-drag-region>
-            <strong className="asv-brand-title">Agent Session Viewer</strong>
-          </div>
-          <div className="asv-toolbar-right" />
-        </Toolbar>
-        <main className="asv-offline-shell">
-          <section className="asv-offline-card" role="alert">
-            <h1>Local backend required</h1>
-            <p>{transportError}</p>
-            <p>Launch the desktop shell (<code>agent-desktop</code>) or run <code>agent-cli --serve</code> to read local Codex sessions strictly read-only.</p>
-            <div className="asv-empty-actions">
-              <Button variant="primary" onClick={() => setSampleMode(true)}>Preview Built-in Sample</Button>
+      <LanguageProvider language={preferences.language}>
+        <div className="asv-app-root">
+          <Toolbar className="asv-app-toolbar" data-tauri-drag-region>
+            <div className="asv-toolbar-left" data-tauri-drag-region>
+              <strong className="asv-brand-title">{t('appName')}</strong>
             </div>
-          </section>
-        </main>
-      </div>
+            <div className="asv-toolbar-right">
+              <Button size="sm" variant="ghost" className="asv-lang-toggle" onClick={toggleLanguage} aria-label={t('switchLanguageAria')}>{t('langToggleLabel')}</Button>
+            </div>
+          </Toolbar>
+          <main className="asv-offline-shell">
+            <section className="asv-offline-card" role="alert">
+              <h1>{t('localBackendRequired')}</h1>
+              <p>{transportError}</p>
+              <p>{t('localBackendBody')}</p>
+              <div className="asv-empty-actions">
+                <Button variant="primary" onClick={() => setSampleMode(true)}>{t('previewBuiltInSample')}</Button>
+              </div>
+            </section>
+          </main>
+        </div>
+      </LanguageProvider>
     );
   }
 
@@ -415,10 +450,10 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
   };
 
   const viewItems = [
-    { id: 'timeline', label: 'Timeline' },
-    { id: 'agents', label: 'Agents' },
-    { id: 'analytics', label: 'Analytics' },
-    { id: 'view3d', label: '3D' },
+    { id: 'timeline', label: t('navTimeline') },
+    { id: 'agents', label: t('navAgents') },
+    { id: 'analytics', label: t('navAnalytics') },
+    { id: 'view3d', label: t('navView3d') },
   ];
 
   const handleJump = (sessionId: string, eventId: string): void => {
@@ -436,36 +471,38 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
   };
 
   return (
+    <LanguageProvider language={preferences.language}>
     <div className="asv-app-root">
       <Toolbar className={`asv-app-toolbar${hasTauriWindowControls ? ' has-window-controls' : ''}`} data-tauri-drag-region>
         <div className="asv-toolbar-left" data-tauri-drag-region>
           {compactWindow ? (
-            <Button size="sm" variant="ghost" aria-label="Toggle session list" onClick={() => setSidebarDrawerOpen((open) => !open)}>Sessions</Button>
+            <Button size="sm" variant="ghost" aria-label={t('toggleSessionListAria')} onClick={() => setSidebarDrawerOpen((open) => !open)}>{t('sessions')}</Button>
           ) : null}
-          <strong className="asv-brand-title" data-tauri-drag-region>Agent Session Viewer</strong>
+          <strong className="asv-brand-title" data-tauri-drag-region>{t('appName')}</strong>
           {activeSession ? <span className="asv-toolbar-breadcrumb" title={activeSession.title}>{activeSession.title}</span> : null}
-          {sampleMode ? <span className="asv-sample-pill">Sample fixture preview</span> : null}
+          {sampleMode ? <span className="asv-sample-pill">{t('sampleFixturePreview')}</span> : null}
         </div>
         <div className="asv-toolbar-right">
           <Tabs items={viewItems} value={view} onChange={(next) => setView(next as WorkspaceView)} />
-          <Button size="sm" variant="secondary" onClick={() => setSearchOpen(true)} aria-label="Global search">
+          <Button size="sm" variant="secondary" onClick={() => setSearchOpen(true)} aria-label={t('globalSearchAria')}>
             <Icon name="search" size={14} />
-            <span>Search</span>
+            <span>{t('search')}</span>
             <kbd className="asv-kbd asv-shortcut-hint">Ctrl+K</kbd>
           </Button>
-          <Button size="sm" variant="ghost" onClick={handleRefresh} aria-label="Refresh archive">Refresh</Button>
-          <Button size="sm" variant="ghost" disabled={!selectedSessionId} onClick={() => setExportOpen(true)} aria-label="Export session">Export</Button>
-          <Button size="sm" variant={inspectorOpen ? 'secondary' : 'ghost'} onClick={() => setInspectorOpen((open) => !open)} aria-label="Toggle inspector">Inspector</Button>
-          <Button size="sm" variant="ghost" onClick={() => setSettingsOpen(true)} aria-label="Open settings">Settings</Button>
+          <Button size="sm" variant="ghost" onClick={handleRefresh} aria-label={t('refreshArchiveAria')}>{t('refresh')}</Button>
+          <Button size="sm" variant="ghost" disabled={!selectedSessionId} onClick={() => setExportOpen(true)} aria-label={t('exportSessionAria')}>{t('export')}</Button>
+          <Button size="sm" variant={inspectorOpen ? 'secondary' : 'ghost'} onClick={() => setInspectorOpen((open) => !open)} aria-label={t('toggleInspectorAria')}>{t('inspector')}</Button>
+          <Button size="sm" variant="ghost" className="asv-lang-toggle" onClick={toggleLanguage} aria-label={t('switchLanguageAria')}>{t('langToggleLabel')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => setSettingsOpen(true)} aria-label={t('openSettingsAria')}>{t('settings')}</Button>
           {hasTauriWindowControls ? (
-            <div className="asv-win-controls" aria-label="Window controls">
-              <button type="button" className="asv-win-btn" aria-label="Minimize window" onClick={() => invokeWindow('minimize')}>
+            <div className="asv-win-controls" aria-label={t('windowControlsAria')}>
+              <button type="button" className="asv-win-btn" aria-label={t('minimizeWindowAria')} onClick={() => invokeWindow('minimize')}>
                 <Icon name="minus" size={12} />
               </button>
-              <button type="button" className="asv-win-btn" aria-label={isMaximized ? 'Restore window' : 'Maximize window'} onClick={() => invokeWindow('toggle_maximize')}>
+              <button type="button" className="asv-win-btn" aria-label={isMaximized ? t('restoreWindowAria') : t('maximizeWindowAria')} onClick={() => invokeWindow('toggle_maximize')}>
                 <Icon name={isMaximized ? 'restore' : 'maximize'} size={12} />
               </button>
-              <button type="button" className="asv-win-btn is-close" aria-label="Close window" onClick={() => invokeWindow('close')}>
+              <button type="button" className="asv-win-btn is-close" aria-label={t('closeWindowAria')} onClick={() => invokeWindow('close')}>
                 <Icon name="close" size={12} />
               </button>
             </div>
@@ -492,8 +529,8 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
                   hasMore={detailQuery.data?.has_more ?? false}
                   offset={detailOffset}
                   selectedEventId={selectedEvent?.id ?? null}
-                  onLoadOlder={() => setDetailOffset((current) => Math.max(0, current - 400))}
-                  onLoadMore={() => setDetailOffset((current) => current + 400)}
+                  onLoadOlder={() => setDetailOffset((current) => Math.max(0, current - 120))}
+                  onLoadMore={() => setDetailOffset((current) => current + 120)}
                   onSelectEvent={(event) => {
                     setSelectedEvent(event);
                     setInspectorOpen(true);
@@ -505,12 +542,17 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
                 />
               ) : !appState ? (
                 <section className="asv-empty-center">
-                  <p>Loading sessions…</p>
+                  <p>{t('loadingSessions')}</p>
+                </section>
+              ) : appState.indexing_in_progress ? (
+                <section className="asv-empty-center">
+                  <h2>{t('indexingBackgroundTitle')}</h2>
+                  <p>{t('indexingBackgroundBody')}</p>
                 </section>
               ) : (
                 <section className="asv-empty-center">
-                  <h2>Select a Codex session</h2>
-                  <p>Pick a local session from the left sidebar or search across indexed transcripts to inspect timeline steps, tool outputs, and diagnostics.</p>
+                  <h2>{t('selectSessionHeading')}</h2>
+                  <p>{t('selectSessionBody')}</p>
                 </section>
               )
             ) : null}
@@ -529,8 +571,8 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
                 />
               ) : (
                 <section className="asv-empty-center">
-                  <h2>No session selected</h2>
-                  <p>Select a session to inspect subagent relationships and execution chains.</p>
+                  <h2>{t('noSessionSelected')}</h2>
+                  <p>{t('noSessionSelectedAgents')}</p>
                 </section>
               )
             ) : null}
@@ -559,8 +601,8 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
                 />
               ) : (
                 <section className="asv-empty-center">
-                  <h2>No session selected</h2>
-                  <p>Select a session to explore its spatial 3D event timeline.</p>
+                  <h2>{t('noSessionSelected')}</h2>
+                  <p>{t('noSessionSelected3D')}</p>
                 </section>
               )
             ) : null}
@@ -568,7 +610,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
         </main>
 
         {!drawerInspector && inspectorOpen && activeInspectorEvent ? (
-          <aside className="asv-inspector-dock" style={{ width: `${preferences.inspectorWidth}px` }} aria-label="Event inspector">
+          <aside className="asv-inspector-dock" style={{ width: `${preferences.inspectorWidth}px` }} aria-label={t('eventInspectorAria')}>
             <span
               className="asv-inspector-resizer"
               role="separator"
@@ -579,8 +621,8 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
               }}
             />
             <div className="asv-inspector-dock-head">
-              <span>Inspector · #{activeInspectorEvent.ordinal}</span>
-              <Button size="icon" variant="ghost" aria-label="Collapse inspector" onClick={() => setInspectorOpen(false)}>
+              <span>{t('inspectorTitlePrefix', { ordinal: activeInspectorEvent.ordinal })}</span>
+              <Button size="icon" variant="ghost" aria-label={t('collapseInspectorAria')} onClick={() => setInspectorOpen(false)}>
                 <Icon name="close" size={14} />
               </Button>
             </div>
@@ -596,13 +638,13 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
       </div>
 
       {compactWindow ? (
-        <Drawer open={sidebarDrawerOpen} side="left" title="Sessions" onClose={() => setSidebarDrawerOpen(false)}>
+        <Drawer open={sidebarDrawerOpen} side="left" title={t('sessions')} onClose={() => setSidebarDrawerOpen(false)}>
           <SessionSidebar {...sidebarProps} collapsed={false} />
         </Drawer>
       ) : null}
 
       {drawerInspector ? (
-        <Drawer open={inspectorOpen && activeInspectorEvent !== null} side="right" title={activeInspectorEvent ? `Inspector · #${activeInspectorEvent.ordinal}` : 'Inspector'} onClose={() => setInspectorOpen(false)}>
+        <Drawer open={inspectorOpen && activeInspectorEvent !== null} side="right" title={activeInspectorEvent ? t('inspectorTitlePrefix', { ordinal: activeInspectorEvent.ordinal }) : t('inspector')} onClose={() => setInspectorOpen(false)}>
           {activeInspectorEvent ? (
             <EventInspectorPanel
               event={activeInspectorEvent}
@@ -613,7 +655,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
         </Drawer>
       ) : null}
 
-      <Dialog open={searchOpen} title="Search sessions & transcripts" onClose={() => setSearchOpen(false)} className="asv-search-dialog">
+      <Dialog open={searchOpen} title={t('searchDialogTitle')} onClose={() => setSearchOpen(false)} className="asv-search-dialog">
         <GlobalSearchPanel client={client} onSelectHit={(sessionId, eventId) => handleJump(sessionId, eventId)} />
       </Dialog>
 
@@ -624,6 +666,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
         diagnostics={appState?.diagnostics ?? null}
         codexHomeDisplay={appState?.codex_home_display ?? null}
         client={client}
+        setLanguage={setLanguage}
         setTheme={setTheme}
         setReducedMotionPreference={setReducedMotionPreference}
         setUiScale={setUiScale}
@@ -636,7 +679,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
         onRebuildIndex={async () => {
           await client.rebuildIndex();
           setRefreshToken((token) => token + 1);
-          setToast({ message: 'Index rebuilt from read-only rollout files.', kind: 'success' });
+          setToast({ message: t('toastIndexRebuilt'), kind: 'success' });
         }}
       />
 
@@ -646,11 +689,12 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
           sessionId={selectedSessionId}
           client={client}
           onClose={() => setExportOpen(false)}
-          onExported={() => setToast({ message: 'Redacted export written cleanly.', kind: 'success' })}
+          onExported={() => setToast({ message: t('toastExported'), kind: 'success' })}
         />
       ) : null}
 
       {toast ? <Toast message={toast.message} kind={toast.kind} onClose={() => setToast(null)} /> : null}
     </div>
+    </LanguageProvider>
   );
 }

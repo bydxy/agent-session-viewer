@@ -25,6 +25,7 @@ use tauri::{Emitter, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 const ARCHIVE_UPDATED: &str = "archive://updated";
+const PREVIEW_STRING_LIMIT: usize = 16_384;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,6 +76,7 @@ pub struct DesktopBackend {
     pub codex_home: Option<PathBuf>,
     pub db_path: PathBuf,
     pub store: Arc<Mutex<IndexStore>>,
+    pub write_lock: Arc<Mutex<()>>,
     pub watcher: Arc<Mutex<Option<ArchiveWatcher>>>,
     pub indexing_in_progress: Arc<AtomicBool>,
     codex_home_state: Arc<Mutex<Option<PathBuf>>>,
@@ -89,19 +91,16 @@ impl DesktopBackend {
             })?;
         }
         let store = IndexStore::open(&db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
-        let backend = Self {
+        Ok(Self {
             codex_home: codex_home.clone(),
             db_path,
             store: Arc::new(Mutex::new(store)),
+            write_lock: Arc::new(Mutex::new(())),
             watcher: Arc::new(Mutex::new(None)),
             indexing_in_progress: Arc::new(AtomicBool::new(false)),
             codex_home_state: Arc::new(Mutex::new(codex_home)),
             last_error: Arc::new(Mutex::new(None)),
-        };
-        if backend.current_codex_home().is_some() {
-            let _ = backend.sync_once();
-        }
-        Ok(backend)
+        })
     }
 
     pub fn current_codex_home(&self) -> Option<PathBuf> {
@@ -116,9 +115,12 @@ impl DesktopBackend {
             .current_codex_home()
             .ok_or_else(|| "codex_home is not configured".to_owned())?;
         self.indexing_in_progress.store(true, Ordering::Release);
-        let result = self
-            .store_lock()
-            .and_then(|mut store| sync_codex_home_once(&home, &mut store).map_err(core_error));
+        let result = {
+            let _guard = self.write_lock()?;
+            let mut writer =
+                IndexStore::open(&self.db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
+            sync_codex_home_once(&home, &mut writer).map_err(core_error)
+        };
         self.indexing_in_progress.store(false, Ordering::Release);
         if let Err(error) = &result {
             self.set_last_error(error.clone());
@@ -129,10 +131,13 @@ impl DesktopBackend {
     pub fn rebuild_index_sync(&self) -> Result<ArchiveUpdateBatch, String> {
         self.indexing_in_progress.store(true, Ordering::Release);
         let home = self.current_codex_home();
-        let result = self.store_lock().and_then(|mut store| {
-            store.rebuild_reset().map_err(core_error)?;
+        let result = {
+            let _guard = self.write_lock()?;
+            let mut writer =
+                IndexStore::open(&self.db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
+            writer.rebuild_reset().map_err(core_error)?;
             match home {
-                Some(home) => sync_codex_home_once(&home, &mut store).map_err(core_error),
+                Some(home) => sync_codex_home_once(&home, &mut writer).map_err(core_error),
                 None => Ok(ArchiveUpdateBatch {
                     added_sessions: 0,
                     updated_session_ids: Vec::new(),
@@ -141,7 +146,7 @@ impl DesktopBackend {
                     indexing_in_progress: false,
                 }),
             }
-        });
+        };
         self.indexing_in_progress.store(false, Ordering::Release);
         if let Err(error) = &result {
             self.set_last_error(error.clone());
@@ -175,11 +180,9 @@ impl DesktopBackend {
         let page_limit = limit.unwrap_or(50).clamp(1, 200);
         let offset = parse_cursor(cursor.as_deref())?;
         let store = self.store_lock()?;
-        let all = store.all_session_summaries().map_err(core_error)?;
-        let total = all
-            .iter()
-            .filter(|summary| matches_summary(summary, query.as_deref(), filter))
-            .count() as u64;
+        let total = store
+            .count_sessions(query.as_deref(), filter)
+            .map_err(core_error)?;
         let sessions = store
             .list_sessions(query.as_deref(), filter, page_limit, offset)
             .map_err(core_error)?;
@@ -202,28 +205,21 @@ impl DesktopBackend {
         limit: Option<u64>,
     ) -> Result<SessionDetailPage, String> {
         let offset = offset.unwrap_or(0);
-        let limit = limit.unwrap_or(100).min(500);
+        let limit = limit.unwrap_or(120).min(500);
         let page = self
             .store_lock()?
             .get_session_detail(session_id, offset, limit)
             .map_err(core_error)?
             .ok_or_else(|| "session not found".to_owned())?;
-        redact_detail(page)
+        redact_detail_preview(page)
     }
 
     pub fn event_raw(&self, session_id: &str, event_id: &str) -> Result<Value, String> {
         let store = self.store_lock()?;
-        let summary = store
-            .all_session_summaries()
+        if !store
+            .event_belongs_to_session(session_id, event_id)
             .map_err(core_error)?
-            .into_iter()
-            .find(|summary| summary.id == session_id)
-            .ok_or_else(|| "session not found".to_owned())?;
-        let detail = store
-            .get_session_detail(session_id, 0, summary.event_count)
-            .map_err(core_error)?
-            .ok_or_else(|| "session not found".to_owned())?;
-        if !detail.events.iter().any(|event| event.id == event_id) {
+        {
             return Err("event not found".to_owned());
         }
         let raw = store
@@ -231,10 +227,7 @@ impl DesktopBackend {
             .map_err(core_error)?
             .ok_or_else(|| "event not found".to_owned())?;
         drop(store);
-        if detail.summary.id != session_id {
-            return Err("session not found".to_owned());
-        }
-        let redactor = Redactor::new().map_err(core_error)?;
+        let redactor = Redactor::shared().map_err(core_error)?;
         Ok(redactor.redact_json(&raw, &["raw"]).0)
     }
 
@@ -280,17 +273,37 @@ impl DesktopBackend {
         session_id: &str,
         format: ExportFormat,
     ) -> Result<ExportPreview, String> {
-        let event_limit = self
+        let first_page = self
             .store_lock()?
-            .all_session_summaries()
+            .get_session_detail(session_id, 0, 500)
             .map_err(core_error)?
-            .into_iter()
-            .find(|summary| summary.id == session_id)
-            .map(|summary| summary.event_count)
             .ok_or_else(|| "session not found".to_owned())?;
-        let page = self.session_detail(session_id, Some(0), Some(event_limit))?;
-        build_export_preview(&page, format, &Redactor::new().map_err(core_error)?)
-            .map_err(core_error)
+        let mut combined_events = first_page.events;
+        let total = first_page.total_events;
+        let mut offset = combined_events.len() as u64;
+        while offset < total {
+            let next_page = self
+                .store_lock()?
+                .get_session_detail(session_id, offset, 500)
+                .map_err(core_error)?
+                .ok_or_else(|| "session not found".to_owned())?;
+            if next_page.events.is_empty() {
+                break;
+            }
+            offset = offset.saturating_add(next_page.events.len() as u64);
+            combined_events.extend(next_page.events);
+        }
+        let full_page = SessionDetailPage {
+            summary: first_page.summary,
+            events: combined_events,
+            total_events: total,
+            offset: 0,
+            has_more: false,
+            subagents: first_page.subagents,
+        };
+        let redactor = Redactor::shared().map_err(core_error)?;
+        let redacted = redact_detail(full_page)?;
+        build_export_preview(&redacted, format, redactor).map_err(core_error)
     }
 
     pub fn export_to_path(
@@ -329,6 +342,12 @@ impl DesktopBackend {
             .map_err(|_| "index store lock poisoned".to_owned())
     }
 
+    fn write_lock(&self) -> Result<MutexGuard<'_, ()>, String> {
+        self.write_lock
+            .lock()
+            .map_err(|_| "index write lock poisoned".to_owned())
+    }
+
     fn set_last_error(&self, error: String) {
         if let Ok(mut last_error) = self.last_error.lock() {
             *last_error = Some(error);
@@ -351,22 +370,8 @@ fn parse_cursor(cursor: Option<&str>) -> Result<u64, String> {
         .map_err(|_| "cursor must be a non-negative integer".to_owned())
 }
 
-fn matches_summary(
-    summary: &SessionSummary,
-    query: Option<&str>,
-    filter: Option<SessionStatus>,
-) -> bool {
-    let query_matches = query.is_none_or(|value| {
-        let value = value.to_ascii_lowercase();
-        summary.id.to_ascii_lowercase().contains(&value)
-            || summary.title.to_ascii_lowercase().contains(&value)
-            || summary.cwd_display.to_ascii_lowercase().contains(&value)
-    });
-    query_matches && filter.is_none_or(|status| status == summary.status)
-}
-
 fn redact_detail(mut page: SessionDetailPage) -> Result<SessionDetailPage, String> {
-    let redactor = Redactor::new().map_err(core_error)?;
+    let redactor = Redactor::shared().map_err(core_error)?;
     page.summary = redactor.redact_summary(&page.summary).0;
     page.events = page
         .events
@@ -376,9 +381,43 @@ fn redact_detail(mut page: SessionDetailPage) -> Result<SessionDetailPage, Strin
     page.subagents = page
         .subagents
         .iter()
-        .map(|link| redact_subagent(link, &redactor))
+        .map(|link| redact_subagent(link, redactor))
         .collect();
     Ok(page)
+}
+
+fn redact_detail_preview(mut page: SessionDetailPage) -> Result<SessionDetailPage, String> {
+    page = redact_detail(page)?;
+    for event in &mut page.events {
+        cap_json_preview(&mut event.data, PREVIEW_STRING_LIMIT);
+        cap_json_preview(&mut event.extensions, PREVIEW_STRING_LIMIT);
+    }
+    Ok(page)
+}
+
+fn cap_json_preview(value: &mut Value, max_chars: usize) {
+    match value {
+        Value::String(text) => {
+            if text.chars().nth(max_chars).is_some() {
+                let prefix = text.chars().take(max_chars).collect::<String>();
+                let omitted = text.chars().count().saturating_sub(max_chars);
+                *text = format!(
+                    "{prefix}\n… [truncated {omitted} chars; open Raw JSON for full event]"
+                );
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                cap_json_preview(item, max_chars);
+            }
+        }
+        Value::Object(map) => {
+            for entry in map.values_mut() {
+                cap_json_preview(entry, max_chars);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn redact_subagent(link: &SubagentLink, redactor: &Redactor) -> SubagentLink {
@@ -595,35 +634,51 @@ pub async fn rebuild_index<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, Arc<DesktopBackend>>,
 ) -> Result<(), String> {
-    let store = Arc::clone(&state.store);
-    let home = state.current_codex_home();
-    let progress = Arc::clone(&state.indexing_in_progress);
-    progress.store(true, Ordering::Release);
-    let joined = tokio::task::spawn_blocking(move || {
-        let mut store = store
-            .lock()
-            .map_err(|_| "index store lock poisoned".to_owned())?;
-        store.rebuild_reset().map_err(core_error)?;
-        if let Some(home) = home {
-            sync_codex_home_once(&home, &mut store).map_err(core_error)
-        } else {
-            Ok(ArchiveUpdateBatch {
-                added_sessions: 0,
-                updated_session_ids: Vec::new(),
-                new_events: 0,
-                parse_errors: 0,
-                indexing_in_progress: false,
-            })
-        }
-    })
-    .await;
-    progress.store(false, Ordering::Release);
-    let result = joined.map_err(|error| format!("rebuild task failed: {error}"))?;
-    if let Err(error) = &result {
-        state.set_last_error(error.clone());
+    let previous = state
+        .watcher
+        .lock()
+        .map_err(|_| "watcher lock poisoned".to_owned())?
+        .take();
+    if let Some(previous) = previous {
+        previous.shutdown().await.map_err(core_error)?;
     }
-    let batch = result?;
-    let _ = app.emit(ARCHIVE_UPDATED, &batch);
+
+    let db_path = state.db_path.clone();
+    let write_lock = Arc::clone(&state.write_lock);
+    let progress = Arc::clone(&state.indexing_in_progress);
+    let home_present = state.current_codex_home().is_some();
+    progress.store(home_present, Ordering::Release);
+
+    let reset_res = tokio::task::spawn_blocking(move || {
+        let _guard = write_lock
+            .lock()
+            .map_err(|_| "index write lock poisoned".to_owned())?;
+        let mut writer = IndexStore::open(&db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
+        writer.rebuild_reset().map_err(core_error)
+    })
+    .await
+    .map_err(|error| format!("rebuild task failed: {error}"))?;
+
+    if let Err(error) = reset_res {
+        progress.store(false, Ordering::Release);
+        state.set_last_error(error.clone());
+        return Err(error);
+    }
+
+    emit_archive_update(
+        &app,
+        &ArchiveUpdateBatch {
+            added_sessions: 0,
+            updated_session_ids: Vec::new(),
+            new_events: 0,
+            parse_errors: 0,
+            indexing_in_progress: home_present,
+        },
+    );
+
+    if home_present {
+        start_archive_watcher(app, Arc::clone(&*state)).await?;
+    }
     Ok(())
 }
 
@@ -717,20 +772,29 @@ pub async fn start_archive_watcher<R: tauri::Runtime>(
     backend: Arc<DesktopBackend>,
 ) -> Result<(), String> {
     let Some(home) = backend.current_codex_home() else {
+        backend.indexing_in_progress.store(false, Ordering::Release);
         return Ok(());
     };
+    backend.indexing_in_progress.store(true, Ordering::Release);
     let (watcher, mut updates) =
         ArchiveWatcher::start(home, backend.db_path.clone(), WatcherConfig::default())
             .await
-            .map_err(core_error)?;
+            .map_err(|error| {
+                backend.indexing_in_progress.store(false, Ordering::Release);
+                core_error(error)
+            })?;
     let mut slot = backend
         .watcher
         .lock()
         .map_err(|_| "watcher lock poisoned".to_owned())?;
     *slot = Some(watcher);
     drop(slot);
+    let backend_events = Arc::clone(&backend);
     tokio::spawn(async move {
         while let Some(batch) = updates.recv().await {
+            backend_events
+                .indexing_in_progress
+                .store(batch.indexing_in_progress, Ordering::Release);
             emit_archive_update(&app, &batch);
         }
     });

@@ -36,6 +36,7 @@ fn backend() -> (TempDir, PathBuf, DesktopBackend) {
     let app_data = home_temp.path().join("app-data");
     let db = app_data.join("index.sqlite");
     let backend = DesktopBackend::new(Some(codex_home.clone()), db).expect("open isolated backend");
+    backend.sync_once().expect("sync fixture archive");
     (home_temp, codex_home, backend)
 }
 
@@ -181,6 +182,37 @@ fn window_min_clamps_scale_and_cold_start_handles_missing_home() {
         .list_sessions(None, None, None, None)
         .expect("empty list");
     assert_eq!(listed.total, 0);
+}
+
+#[test]
+fn new_opens_db_without_sync_and_reads_do_not_block_on_write_lock() {
+    let (temp, codex_home) = fixture_home();
+    let db = temp.path().join("app-data").join("index.sqlite");
+    let backend = DesktopBackend::new(Some(codex_home.clone()), db.clone()).expect("instant open");
+
+    // Startup must not block synchronously scanning CODEX_HOME.
+    let initial = backend
+        .list_sessions(None, None, Some(20), None)
+        .expect("read succeeds immediately");
+    assert_eq!(initial.total, 0);
+
+    // Even while background writer holds write_lock, UI reads must complete unblocked.
+    let _write_guard = backend.write_lock.lock().expect("acquire write lock");
+    let state = backend
+        .app_state()
+        .expect("app state unblocked by write_lock");
+    assert!(state.diagnostics.index_db_ready);
+    drop(_write_guard);
+
+    backend.sync_once().expect("explicit sync populates db");
+    drop(backend);
+
+    // Cold reopen reads already-indexed SQLite immediately.
+    let reopened = DesktopBackend::new(Some(codex_home), db).expect("reopen");
+    let after = reopened
+        .list_sessions(None, None, Some(20), None)
+        .expect("read existing index");
+    assert_eq!(after.total, 1);
 }
 
 #[test]

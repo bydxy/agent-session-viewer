@@ -12,7 +12,17 @@ export interface CallChainEntry {
   relation: 'parallel' | 'retry' | 'error' | 'event';
 }
 
-export const selectLinkedSubagents = (links: SubagentLink[], parentSessionId: string): SubagentLink[] => links.filter((link) => link.parent_session_id === parentSessionId);
+export const selectLinkedSubagents = (links: SubagentLink[], parentSessionId: string): SubagentLink[] => {
+  const deduped = new Map<string, SubagentLink>();
+  for (const link of links) {
+    if (link.parent_session_id !== parentSessionId) continue;
+    const existing = deduped.get(link.session_id);
+    if (!existing || (!existing.spawn_event_id && link.spawn_event_id)) {
+      deduped.set(link.session_id, link);
+    }
+  }
+  return Array.from(deduped.values());
+};
 
 export const buildAgentHierarchy = (links: SubagentLink[], rootSessionId: string): AgentTreeNode[] => {
   const build = (parentId: string, visited: ReadonlySet<string>): AgentTreeNode[] => selectLinkedSubagents(links, parentId).filter((link) => !visited.has(link.session_id)).map((link) => {
@@ -40,4 +50,3 @@ export const selectCallChain = (events: CanonicalEvent[]): CallChainEntry[] => e
 export const selectSubagentLinks = selectLinkedSubagents;
 export const getToolDuration = computeAdjacentDuration;
 export const buildCallChain = selectCallChain;
-

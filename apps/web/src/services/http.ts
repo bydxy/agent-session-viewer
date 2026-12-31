@@ -116,7 +116,3 @@ const createSseSubscription = (baseUrl: string, factory?: (url: string) => Event
     source.close();
   };
 };
-
-
-
-

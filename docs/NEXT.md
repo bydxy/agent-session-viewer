@@ -4,5 +4,5 @@
 
 ## 1. 当前工作断点
 
-- **当前状态**：`v0.1.0` 全流程交付完成（24 / 24 任务 `DONE`，`RELEASE_CHECKLIST.md` 全勾，已推送 `main` 并发布 `v0.1.0` GitHub Release）。
-- **后续方向**：若后续需补充 macOS / Linux 原生桌面安装包，请在对应宿主机执行打包与实测后再更新 [COMPATIBILITY.md](./COMPATIBILITY.md) 与发布页；若新增 Codex 日志版本格式，请先向 `fixtures/sanitized/` 追加脱敏样例并通过全套回归测试。
+- **当前状态**：`v0.1.1` 开发与实测已全部完成（25 / 25 任务 `DONE`，含 `1.914 GB / 811` 文件隔离冷启动 `167 ms` 秒开验证、EN/ZH-CN 双语 E2E 与 `0.1.1` 安装包验证）。
+- **后续方向**：推送 `main` 分支并验证云端 `CI`（Ubuntu/Windows）及 `v0.1.1` GitHub Release 产物后即全面收官；若后续需补充 macOS / Linux 原生桌面安装包，请在对应宿主机执行打包与实测后再更新 [COMPATIBILITY.md](./COMPATIBILITY.md)。

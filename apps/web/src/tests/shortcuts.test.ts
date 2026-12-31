@@ -25,4 +25,3 @@ describe('global shortcuts', () => {
     expect(onMoveSelection).toHaveBeenCalledWith('down');
   });
 });
-

@@ -90,4 +90,3 @@ export const isSearchHit = (value: unknown): value is SearchHit => {
     && isString(value.snippet) && isSourceLocation(value.source) && isString(value.compatibility)
     && COMPATIBILITY.has(value.compatibility);
 };
-

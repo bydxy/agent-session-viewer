@@ -237,6 +237,11 @@ html.mac .asv-app-toolbar {
   margin-inline-start: var(--asv-space-1);
 }
 
+.asv-lang-toggle {
+  min-width: 36px;
+  font-variant-numeric: var(--asv-num-variant);
+}
+
 .asv-offline-shell {
   display: flex;
   flex: 1;

@@ -1,7 +1,7 @@
 //! Debounced filesystem watcher, byte-offset tailing, and bounded event bus.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::{mpsc, watch};
@@ -19,27 +19,141 @@ use crate::parser::{
 };
 use crate::redact::Redactor;
 
-const WATCHER_CHUNK_SIZE: usize = 1_000;
+const WATCHER_CHUNK_SIZE: usize = 2_000;
+const PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+const PROGRESS_FLUSH_FILES: usize = 6;
+const SHUTDOWN_SENTINEL: &str = "__asv_sync_cancelled__";
 
 /// Perform one read-only synchronization pass over a Codex home.
 pub fn sync_codex_home_once(
     codex_home: &Path,
     store: &mut IndexStore,
 ) -> Result<ArchiveUpdateBatch, CoreError> {
-    let report = discover_sources(codex_home)?;
+    let shutdown = ShutdownToken::new();
+    sync_codex_home_streaming(codex_home, store, &shutdown, |_| {})
+}
+
+struct SyncProgress<'a, F> {
+    on_batch: &'a mut F,
+    last_emit: Instant,
+    emitted_batches: u64,
+    files_since_emit: usize,
+    pending_added: u64,
+    pending_updated: Vec<String>,
+    pending_events: u64,
+    pending_errors: u64,
+    total_added: u64,
+    total_updated: Vec<String>,
+    total_events: u64,
+    total_errors: u64,
+}
+
+impl<'a, F> SyncProgress<'a, F>
+where
+    F: FnMut(ArchiveUpdateBatch),
+{
+    fn new(on_batch: &'a mut F) -> Self {
+        Self {
+            on_batch,
+            last_emit: Instant::now(),
+            emitted_batches: 0,
+            files_since_emit: 0,
+            pending_added: 0,
+            pending_updated: Vec::new(),
+            pending_events: 0,
+            pending_errors: 0,
+            total_added: 0,
+            total_updated: Vec::new(),
+            total_events: 0,
+            total_errors: 0,
+        }
+    }
+
+    fn record_chunk(&mut self, added: u64, session_id: &str, events: u64, errors: u64) {
+        self.pending_added += added;
+        self.total_added += added;
+        self.pending_events += events;
+        self.total_events += events;
+        self.pending_errors += errors;
+        self.total_errors += errors;
+        if !self.pending_updated.iter().any(|id| id == session_id) {
+            self.pending_updated.push(session_id.to_owned());
+        }
+        if !self.total_updated.iter().any(|id| id == session_id) {
+            self.total_updated.push(session_id.to_owned());
+        }
+    }
+
+    fn maybe_flush_intermediate(&mut self) {
+        if self.pending_events == 0 && self.pending_added == 0 && self.pending_updated.is_empty() {
+            return;
+        }
+        if self.emitted_batches == 0
+            || self.last_emit.elapsed() >= PROGRESS_FLUSH_INTERVAL
+            || self.files_since_emit >= PROGRESS_FLUSH_FILES
+        {
+            self.emit_pending(true);
+        }
+    }
+
+    fn emit_pending(&mut self, indexing_in_progress: bool) {
+        let batch = ArchiveUpdateBatch {
+            added_sessions: std::mem::take(&mut self.pending_added),
+            updated_session_ids: std::mem::take(&mut self.pending_updated),
+            new_events: std::mem::take(&mut self.pending_events),
+            parse_errors: std::mem::take(&mut self.pending_errors),
+            indexing_in_progress,
+        };
+        self.last_emit = Instant::now();
+        self.files_since_emit = 0;
+        self.emitted_batches += 1;
+        (self.on_batch)(batch);
+    }
+
+    fn finish_summary(self) -> ArchiveUpdateBatch {
+        ArchiveUpdateBatch {
+            added_sessions: self.total_added,
+            updated_session_ids: self.total_updated,
+            new_events: self.total_events,
+            parse_errors: self.total_errors,
+            indexing_in_progress: false,
+        }
+    }
+}
+
+/// Synchronize a Codex home newest-first in bounded chunks, emitting incremental progress
+/// batches and cancelling cleanly if `shutdown` is signalled.
+pub fn sync_codex_home_streaming<F>(
+    codex_home: &Path,
+    store: &mut IndexStore,
+    shutdown: &ShutdownToken,
+    mut on_batch: F,
+) -> Result<ArchiveUpdateBatch, CoreError>
+where
+    F: FnMut(ArchiveUpdateBatch),
+{
+    let mut report = discover_sources(codex_home)?;
+    // Process newest rollout files first so recent sessions appear in the UI immediately.
+    report.rollouts.sort_by(|left, right| {
+        right
+            .mtime_ns
+            .cmp(&left.mtime_ns)
+            .then_with(|| right.relative_path.cmp(&left.relative_path))
+    });
     let hints = report
         .session_index
         .as_ref()
         .map(|artifact| read_session_index_hints(&artifact.path))
         .transpose()?
         .unwrap_or_default();
-    let redactor = Redactor::new()?;
-    let mut added_sessions = 0_u64;
-    let mut updated_session_ids = Vec::new();
-    let mut new_events = 0_u64;
-    let mut parse_errors = 0_u64;
+    let redactor = Redactor::shared()?;
+    let total_rollouts = report.rollouts.len();
+    let mut progress = SyncProgress::new(&mut on_batch);
 
-    for artifact in report.rollouts {
+    for (file_idx, artifact) in report.rollouts.into_iter().enumerate() {
+        if shutdown.is_cancelled() {
+            break;
+        }
         let stable_key = stable_file_key(&artifact.relative_path);
         let previous = store
             .get_file_state(&artifact.file_key)?
@@ -65,13 +179,17 @@ pub fn sync_codex_home_once(
             .map(|(_, links)| links.clone())
             .unwrap_or_default();
         let mut is_first_chunk = true;
+        let has_later_files = file_idx + 1 < total_rollouts;
 
-        stream_artifact(
+        let stream_res = stream_artifact(
             &artifact,
             previous.as_ref(),
             old_summary.as_ref(),
             WATCHER_CHUNK_SIZE,
             |parsed, replacing| {
+                if shutdown.is_cancelled() {
+                    return Err(CoreError::invalid_argument(SHUTDOWN_SENTINEL));
+                }
                 let session_id = parsed.session_id.clone();
                 let mut summary = merge_summary(
                     old_summary.as_ref(),
@@ -86,7 +204,7 @@ pub fn sync_codex_home_once(
                     .iter()
                     .map(|event| redactor.redact_event(event).0)
                     .collect::<Vec<_>>();
-                parse_errors += redacted_events
+                let chunk_parse_errors = redacted_events
                     .iter()
                     .filter(|event| event.compatibility == CompatibilityStatus::ParseError)
                     .count() as u64;
@@ -118,26 +236,33 @@ pub fn sync_codex_home_once(
                     &fts_terms,
                     Some(replacing && is_first_chunk),
                 )?;
-                if old_summary.is_none() && is_first_chunk {
-                    added_sessions += 1;
+                let added = u64::from(old_summary.is_none() && is_first_chunk);
+                let chunk_len = redacted_events.len() as u64;
+                progress.record_chunk(added, &session_id, chunk_len, chunk_parse_errors);
+                if has_later_files && !is_first_chunk {
+                    progress.maybe_flush_intermediate();
                 }
-                if !updated_session_ids.contains(&session_id) {
-                    updated_session_ids.push(session_id);
-                }
-                new_events += redacted_events.len() as u64;
                 is_first_chunk = false;
                 Ok(())
             },
-        )?;
+        );
+
+        match stream_res {
+            Ok(()) => {}
+            Err(CoreError::InvalidArgument { message: reason }) if reason == SHUTDOWN_SENTINEL => {
+                break
+            }
+            Err(error) => return Err(error),
+        }
+
+        progress.files_since_emit += 1;
+        if has_later_files {
+            progress.maybe_flush_intermediate();
+        }
     }
 
-    Ok(ArchiveUpdateBatch {
-        added_sessions,
-        updated_session_ids,
-        new_events,
-        parse_errors,
-        indexing_in_progress: false,
-    })
+    progress.emit_pending(false);
+    Ok(progress.finish_summary())
 }
 
 fn stream_artifact<F>(
@@ -390,20 +515,6 @@ impl ArchiveWatcher {
         }
         let (updates_tx, updates_rx) = mpsc::channel(config.channel_capacity);
         let (trigger_tx, trigger_rx) = mpsc::channel(config.channel_capacity);
-        let home_for_initial = codex_home.clone();
-        let db_for_initial = db_path.clone();
-        let (store, initial_batch) = tokio::task::spawn_blocking(move || {
-            let mut store = IndexStore::open(&db_for_initial, CODEX_PARSER_VERSION)?;
-            let batch = sync_codex_home_once(&home_for_initial, &mut store)?;
-            Ok::<_, CoreError>((store, batch))
-        })
-        .await
-        .map_err(|error| CoreError::database(format!("initial watcher task failed: {error}")))??;
-        if updates_tx.send(initial_batch).await.is_err() {
-            return Err(CoreError::database(
-                "archive update receiver closed during startup",
-            ));
-        }
         let callback_tx = trigger_tx.clone();
         let mut filesystem_watcher =
             notify::recommended_watcher(move |result: Result<Event, notify::Error>| {
@@ -421,8 +532,8 @@ impl ArchiveWatcher {
         let task_shutdown = shutdown.clone();
         let task = tokio::spawn(run_watcher_task(
             codex_home,
+            db_path,
             config,
-            store,
             filesystem_watcher,
             trigger_rx,
             updates_tx,
@@ -490,13 +601,52 @@ impl ArchiveWatcher {
 
 async fn run_watcher_task(
     codex_home: PathBuf,
+    db_path: PathBuf,
     config: WatcherConfig,
-    mut store: IndexStore,
     _filesystem_watcher: RecommendedWatcher,
     mut trigger_rx: mpsc::Receiver<WatchSignal>,
     updates_tx: mpsc::Sender<ArchiveUpdateBatch>,
     shutdown: ShutdownToken,
 ) {
+    let home_for_initial = codex_home.clone();
+    let initial_shutdown = shutdown.clone();
+    let tx_for_initial = updates_tx.clone();
+    let initial_result = tokio::task::spawn_blocking(move || {
+        let mut store = IndexStore::open(&db_path, CODEX_PARSER_VERSION)?;
+        sync_codex_home_streaming(&home_for_initial, &mut store, &initial_shutdown, |batch| {
+            if !initial_shutdown.is_cancelled() {
+                let _ = tx_for_initial.blocking_send(batch);
+            }
+        })?;
+        Ok::<_, CoreError>(store)
+    })
+    .await;
+
+    let mut store = match initial_result {
+        Ok(Ok(store)) => store,
+        Ok(Err(error)) => {
+            tracing::warn!("initial background sync failed: {error}");
+            let _ = updates_tx
+                .send(ArchiveUpdateBatch {
+                    added_sessions: 0,
+                    updated_session_ids: Vec::new(),
+                    new_events: 0,
+                    parse_errors: 0,
+                    indexing_in_progress: false,
+                })
+                .await;
+            return;
+        }
+        Err(error) => {
+            tracing::warn!("initial background sync task panicked/cancelled: {error}");
+            return;
+        }
+    };
+
+    if shutdown.is_cancelled() {
+        return;
+    }
+
     let mut poll = tokio::time::interval(config.poll_fallback);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -520,8 +670,9 @@ async fn run_watcher_task(
             while trigger_rx.try_recv().is_ok() {}
         }
         let home = codex_home.clone();
+        let sync_shutdown = shutdown.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let batch = sync_codex_home_once(&home, &mut store);
+            let batch = sync_codex_home_streaming(&home, &mut store, &sync_shutdown, |_| {});
             (store, batch)
         })
         .await;

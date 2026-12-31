@@ -1,5 +1,8 @@
 //! Protocol-position-scoped secret and path redaction engine.
 
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
 use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 
@@ -8,6 +11,7 @@ use crate::model::{CanonicalEvent, SessionSummary, SourceLocation};
 
 const REDACTED: &str = "[REDACTED]";
 const REDACTED_ACCOUNT: &str = "[REDACTED_ACCOUNT]";
+static SHARED_REDACTOR: OnceLock<Redactor> = OnceLock::new();
 
 /// A compiled redaction policy used by views and exports.
 pub struct Redactor {
@@ -27,6 +31,18 @@ pub struct Redactor {
 }
 
 impl Redactor {
+    /// Return a process-wide shared redactor instance to avoid recompiling regexes repeatedly.
+    pub fn shared() -> Result<&'static Self, CoreError> {
+        if let Some(cached) = SHARED_REDACTOR.get() {
+            return Ok(cached);
+        }
+        let compiled = Self::new()?;
+        let _ = SHARED_REDACTOR.set(compiled);
+        SHARED_REDACTOR
+            .get()
+            .ok_or_else(|| CoreError::redaction_failed("shared redactor initialization failed"))
+    }
+
     /// Compile the redaction policy. Compilation is fallible so a malformed
     /// policy can never silently disable redaction.
     pub fn new() -> Result<Self, CoreError> {
@@ -86,51 +102,56 @@ impl Redactor {
 
     /// Redact arbitrary display text and return the number of replacements.
     pub fn redact_str(&self, input: &str) -> (String, u64) {
-        let (mut output, mut count) = self.redact_str_without_uuid(input);
-        let (next, uuid_count) = replace_literal(&self.uuid, &output, REDACTED);
-        output = next;
+        let (cow, mut count) = self.redact_cow_without_uuid(Cow::Borrowed(input));
+        let (cow, uuid_count) = replace_literal_cow(&self.uuid, cow, REDACTED);
         count += uuid_count;
-        let (output, hex_count) = replace_literal(&self.hex_secret, &output, REDACTED);
+        let (cow, hex_count) = replace_literal_cow(&self.hex_secret, cow, REDACTED);
         count += hex_count;
-        (output, count)
+        (cow.into_owned(), count)
     }
 
     fn redact_str_without_uuid(&self, input: &str) -> (String, u64) {
-        let (mut output, mut count) =
-            replace_literal(&self.git_remote, input, "[REDACTED_GIT_REMOTE]");
+        let (cow, count) = self.redact_cow_without_uuid(Cow::Borrowed(input));
+        (cow.into_owned(), count)
+    }
 
-        let (next, path_count) = replace_paths(&self.windows_path, &output);
-        output = next;
+    fn redact_cow_without_uuid<'a>(&self, input: Cow<'a, str>) -> (Cow<'a, str>, u64) {
+        let (mut cow, mut count) =
+            replace_literal_cow(&self.git_remote, input, "[REDACTED_GIT_REMOTE]");
+
+        let (next, path_count) = replace_paths_cow(&self.windows_path, cow);
+        cow = next;
         count += path_count;
-        let (next, path_count) = replace_paths(&self.posix_home_path, &output);
-        output = next;
+        let (next, path_count) = replace_paths_cow(&self.posix_home_path, cow);
+        cow = next;
         count += path_count;
 
-        let (next, bearer_count) = replace_literal(&self.bearer, &output, "Bearer [REDACTED]");
-        output = next;
+        let (next, bearer_count) = replace_literal_cow(&self.bearer, cow, "Bearer [REDACTED]");
+        cow = next;
         count += bearer_count;
-        let (next, provider_count) = replace_literal(&self.provider_secret, &output, REDACTED);
-        output = next;
+        let (next, provider_count) = replace_literal_cow(&self.provider_secret, cow, REDACTED);
+        cow = next;
         count += provider_count;
-        let (next, aws_count) = replace_literal(&self.aws_key, &output, REDACTED);
-        output = next;
+        let (next, aws_count) = replace_literal_cow(&self.aws_key, cow, REDACTED);
+        cow = next;
         count += aws_count;
-        let (next, email_count) = replace_literal(&self.email, &output, "[REDACTED_EMAIL]");
-        output = next;
+        let (next, email_count) = replace_literal_cow(&self.email, cow, "[REDACTED_EMAIL]");
+        cow = next;
         count += email_count;
-        let (next, account_count) = replace_accounts(&self.account_identifier, &output);
-        output = next;
+        let (next, account_count) = replace_accounts_cow(&self.account_identifier, cow);
+        cow = next;
         count += account_count;
-        let (next, kv_count) = replace_kv_literal(&self.json_kv_secret, &output, REDACTED);
-        output = next;
+        let (next, kv_count) = replace_kv_literal_cow(&self.json_kv_secret, cow, REDACTED);
+        cow = next;
         count += kv_count;
         let (next, kv_acc_count) =
-            replace_kv_literal(&self.json_kv_account, &output, REDACTED_ACCOUNT);
-        output = next;
+            replace_kv_literal_cow(&self.json_kv_account, cow, REDACTED_ACCOUNT);
+        cow = next;
         count += kv_acc_count;
-        let (output, inline_count) = replace_inline_secret(&self.inline_kv_secret, &output);
+        let (next, inline_count) = replace_inline_secret_cow(&self.inline_kv_secret, cow);
+        cow = next;
         count += inline_count;
-        (output, count)
+        (cow, count)
     }
 
     /// Redact a path for display while retaining a small amount of context.
@@ -341,75 +362,112 @@ fn compile_pattern(pattern: &str, name: &str) -> Result<Regex, CoreError> {
         .map_err(|error| CoreError::redaction_failed(format!("invalid {name} pattern: {error}")))
 }
 
-fn replace_literal(regex: &Regex, input: &str, replacement: &str) -> (String, u64) {
-    let count = regex.find_iter(input).count() as u64;
-    (regex.replace_all(input, replacement).into_owned(), count)
+fn replace_literal_cow<'a>(
+    regex: &Regex,
+    input: Cow<'a, str>,
+    replacement: &str,
+) -> (Cow<'a, str>, u64) {
+    if !regex.is_match(input.as_ref()) {
+        return (input, 0);
+    }
+    let mut count = 0_u64;
+    let replaced = regex
+        .replace_all(input.as_ref(), |_: &Captures<'_>| {
+            count += 1;
+            replacement
+        })
+        .into_owned();
+    (Cow::Owned(replaced), count)
 }
 
-fn replace_accounts(regex: &Regex, input: &str) -> (String, u64) {
-    let mut count = 0;
-    let output = regex.replace_all(input, |captures: &Captures<'_>| {
-        let found = captures.get(0).map(|m| m.as_str()).unwrap_or_default();
-        if found.eq_ignore_ascii_case("user_home") {
-            found.to_owned()
-        } else {
-            count += 1;
-            REDACTED_ACCOUNT.to_owned()
-        }
-    });
-    (output.into_owned(), count)
+fn replace_accounts_cow<'a>(regex: &Regex, input: Cow<'a, str>) -> (Cow<'a, str>, u64) {
+    if !regex.is_match(input.as_ref()) {
+        return (input, 0);
+    }
+    let mut count = 0_u64;
+    let output = regex
+        .replace_all(input.as_ref(), |captures: &Captures<'_>| {
+            let found = captures.get(0).map(|m| m.as_str()).unwrap_or_default();
+            if found.eq_ignore_ascii_case("user_home") {
+                found.to_owned()
+            } else {
+                count += 1;
+                REDACTED_ACCOUNT.to_owned()
+            }
+        })
+        .into_owned();
+    (Cow::Owned(output), count)
 }
 
-fn replace_kv_literal(regex: &Regex, input: &str, mask: &str) -> (String, u64) {
-    let mut count = 0;
-    let output = regex.replace_all(input, |captures: &Captures<'_>| {
-        let prefix = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-        let existing = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
-        let suffix = captures.get(3).map(|m| m.as_str()).unwrap_or_default();
-        if existing == mask {
-            captures
-                .get(0)
-                .map(|m| m.as_str())
-                .unwrap_or_default()
-                .to_owned()
-        } else {
-            count += 1;
-            format!("{prefix}{mask}{suffix}")
-        }
-    });
-    (output.into_owned(), count)
+fn replace_kv_literal_cow<'a>(
+    regex: &Regex,
+    input: Cow<'a, str>,
+    mask: &str,
+) -> (Cow<'a, str>, u64) {
+    if !regex.is_match(input.as_ref()) {
+        return (input, 0);
+    }
+    let mut count = 0_u64;
+    let output = regex
+        .replace_all(input.as_ref(), |captures: &Captures<'_>| {
+            let prefix = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
+            let existing = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
+            let suffix = captures.get(3).map(|m| m.as_str()).unwrap_or_default();
+            if existing == mask {
+                captures
+                    .get(0)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                count += 1;
+                format!("{prefix}{mask}{suffix}")
+            }
+        })
+        .into_owned();
+    (Cow::Owned(output), count)
 }
 
-fn replace_inline_secret(regex: &Regex, input: &str) -> (String, u64) {
-    let mut count = 0;
-    let output = regex.replace_all(input, |captures: &Captures<'_>| {
-        let prefix = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-        let existing = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
-        if existing == REDACTED {
-            captures
-                .get(0)
-                .map(|m| m.as_str())
-                .unwrap_or_default()
-                .to_owned()
-        } else {
-            count += 1;
-            format!("{prefix}{REDACTED}")
-        }
-    });
-    (output.into_owned(), count)
+fn replace_inline_secret_cow<'a>(regex: &Regex, input: Cow<'a, str>) -> (Cow<'a, str>, u64) {
+    if !regex.is_match(input.as_ref()) {
+        return (input, 0);
+    }
+    let mut count = 0_u64;
+    let output = regex
+        .replace_all(input.as_ref(), |captures: &Captures<'_>| {
+            let prefix = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
+            let existing = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
+            if existing == REDACTED {
+                captures
+                    .get(0)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                count += 1;
+                format!("{prefix}{REDACTED}")
+            }
+        })
+        .into_owned();
+    (Cow::Owned(output), count)
 }
 
-fn replace_paths(regex: &Regex, input: &str) -> (String, u64) {
-    let mut count = 0;
-    let output = regex.replace_all(input, |captures: &Captures<'_>| {
-        if let Some(found) = captures.get(0) {
-            count += 1;
-            mask_absolute_path(found.as_str())
-        } else {
-            String::new()
-        }
-    });
-    (output.into_owned(), count)
+fn replace_paths_cow<'a>(regex: &Regex, input: Cow<'a, str>) -> (Cow<'a, str>, u64) {
+    if !regex.is_match(input.as_ref()) {
+        return (input, 0);
+    }
+    let mut count = 0_u64;
+    let output = regex
+        .replace_all(input.as_ref(), |captures: &Captures<'_>| {
+            if let Some(found) = captures.get(0) {
+                count += 1;
+                mask_absolute_path(found.as_str())
+            } else {
+                String::new()
+            }
+        })
+        .into_owned();
+    (Cow::Owned(output), count)
 }
 
 fn normalized_key(key: &str) -> String {

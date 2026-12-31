@@ -63,17 +63,21 @@ describe('analytics, settings, and export features', () => {
     await waitFor(() => expect(exportSession).toHaveBeenCalledWith({ session_id: 'session-1', format: 'json', confirmed: true }));
   });
 
-  it('uses callbacks for theme, reduced motion, and UI scale without native select', () => {
+  it('uses callbacks for language, theme, reduced motion, and UI scale without native select', () => {
+    const setLanguage = vi.fn();
     const setTheme = vi.fn();
     const setReducedMotionPreference = vi.fn();
     const setUiScale = vi.fn();
-    render(<SettingsPanel preferences={{ theme: 'system', reducedMotion: false, uiScale: 100, sidebarWidth: 260, inspectorWidth: 320, followTail: true }} diagnostics={diagnostics} setTheme={setTheme} setReducedMotionPreference={setReducedMotionPreference} setUiScale={setUiScale} />);
+    render(<SettingsPanel preferences={{ language: 'en', theme: 'system', reducedMotion: false, uiScale: 100, sidebarWidth: 260, inspectorWidth: 320, followTail: true }} diagnostics={diagnostics} setLanguage={setLanguage} setTheme={setTheme} setReducedMotionPreference={setReducedMotionPreference} setUiScale={setUiScale} />);
     expect(screen.queryByRole('combobox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /language/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /简体中文/i }));
     fireEvent.click(screen.getByRole('button', { name: /theme/i }));
     fireEvent.click(screen.getByRole('menuitem', { name: /dark/i }));
     fireEvent.click(screen.getByRole('switch', { name: /reduced motion/i }));
     fireEvent.click(screen.getByRole('button', { name: /ui scale/i }));
     fireEvent.click(screen.getByRole('menuitem', { name: /125%/i }));
+    expect(setLanguage).toHaveBeenCalledWith('zh-CN');
     expect(setTheme).toHaveBeenCalledWith('dark');
     expect(setReducedMotionPreference).toHaveBeenCalledWith(true);
     expect(setUiScale).toHaveBeenCalledWith(125);

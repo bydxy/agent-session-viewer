@@ -12,7 +12,7 @@
   </p>
   <p>
     <a href="https://github.com/bydxy/agent-session-viewer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/bydxy/agent-session-viewer?style=flat-square&color=1f2937" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/release-v0.1.0-1f6feb?style=flat-square" alt="v0.1.0" />
+    <img src="https://img.shields.io/badge/release-v0.1.1-1f6feb?style=flat-square" alt="v0.1.1" />
     <img src="https://img.shields.io/badge/scope-Codex-0f766e?style=flat-square" alt="Codex" />
     <img src="https://img.shields.io/badge/desktop-Windows%20Tauri%202-334155?style=flat-square" alt="Windows Tauri 2" />
   </p>
@@ -34,7 +34,8 @@
 
 - **Strictly Read-Only Source Access**: Never creates, modifies, truncates, or deletes files in `CODEX_HOME`, and never executes logged commands. All inspected output and exports pass through `redact` with mandatory manual preview confirmation before disk writes.
 - **Streaming Chunked Core (`agent-core`)**: Reads `.jsonl` and `.jsonl.zst` (Zstandard) rollouts in 1,000-event chunks using byte-offset incremental tracking and WAL SQLite (`events_fts` with `content=''`, `detail='none'`) so 100k-event indexing stays around **21 MB Peak RSS**.
-- **2D-First Workbench + Optional 3D Layer**: High-contrast, borderless Light/Dark UI (`1280×820` to `720×520`) featuring TanStack Virtual lists (`14–23` mounted DOM rows for 10,000 events), `Ctrl+K` cross-session FTS5 search with read-only byte-offset snippets, sub-agent execution graph, token/tool analytics, and lazy-loaded 3D view (`8.52 kB` async chunk with 2D WebGL fallback).
+- **2D-First Workbench + Optional 3D Layer**: High-contrast, borderless Light/Dark UI (`1280×820` to `720×520`) featuring an **English / 简体中文** switcher (`en` default), TanStack Virtual lists (`14–23` mounted DOM rows for 10,000 events), `Ctrl+K` cross-session FTS5 search with read-only byte-offset snippets, sub-agent execution graph, token/tool analytics, and lazy-loaded 3D view (`8.52 kB` async chunk with 2D WebGL fallback).
+- **Non-Blocking Streaming Indexing**: Opens WAL SQLite in milliseconds (`167 ms` GUI window startup on an isolated `811`-file / `1.914 GB` benchmark) and streams recent sessions newest-first without locking UI reads while background indexing finishes.
 - **Resilient Format Compatibility**: Single malformed JSONL lines emit recoverable `parse_error` events without halting ingestion; unknown top-level record types or payload fields preserve full `raw` JSON and `extensions`.
 
 ## Architecture
@@ -60,7 +61,8 @@ Measured against synthetic isolated archives (`tests/rust/benchmark.py` and `tes
 | 10,000 events (`1.79 MB` JSONL) | Full scan / Rebuild / Peak RSS | `2058.75 ms` / `1103.84 ms` / `20.11 MB` |
 | 50,000 events (`8.97 MB` JSONL) | Full scan / Stats SQL / Peak RSS | `4971.95 ms` / `124.38 ms` / `20.73 MB` |
 | 100,000 events (`17.94 MB` JSONL) | Full scan / FTS5 Search / Peak RSS | `9590.78 ms` / `80.58 ms` / `20.88 MB` |
-| Web / Virtualized UI (10k events) | Cold TTI / FTS RTT / Scroll FPS | `361 ms` / `20.3 ms` / `148 fps` |
+| Web / Virtualized UI (10k events) | Cold TTI / FTS RTT / Scroll FPS | `290 ms` / `20.8 ms` / `139.6 fps` |
+| Desktop Large Archive (`811` files / `1.914 GB`) | Native Window / First Batch / Shutdown Abort | `167 ms` / `125.66–129.46 ms` / `108 ms` |
 
 See [docs/PERFORMANCE.md](./docs/PERFORMANCE.md) for optimization history and bundle budgets.
 

@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useState } from 'react';
 import { Button } from '@asv/ui';
 import type { Timeline3DCanvasProps } from '@asv/ui/timeline3d';
 import type { CanonicalEvent } from '../../types';
+import { useI18n } from '../../i18n';
 import './view3d.css';
 
 export interface Timeline3DViewProps {
@@ -15,6 +16,9 @@ export interface Timeline3DViewProps {
 interface ErrorBoundaryProps {
   children: React.ReactNode;
   onFallbackTo2D?: (() => void) | undefined;
+  failedTitle: string;
+  failedDesc: string;
+  switchLabel: string;
 }
 
 interface ErrorBoundaryState {
@@ -30,9 +34,9 @@ class Timeline3DErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorB
     if (this.state.error) {
       return (
         <div className="asv-view3d-error" role="alert">
-          <strong>3D timeline failed to load</strong>
-          <span>You can return to the 2D timeline to continue inspecting events.</span>
-          <button type="button" onClick={this.props.onFallbackTo2D}>Switch back to 2D Timeline</button>
+          <strong>{this.props.failedTitle}</strong>
+          <span>{this.props.failedDesc}</span>
+          <button type="button" onClick={this.props.onFallbackTo2D}>{this.props.switchLabel}</button>
         </div>
       );
     }
@@ -63,25 +67,31 @@ export function Timeline3DView({
   onFallbackTo2D,
   className,
 }: Timeline3DViewProps): React.JSX.Element {
+  const { t } = useI18n();
   const [showLabels, setShowLabels] = useState(true);
   const [resetKey, setResetKey] = useState(0);
 
   return (
     <section className={`asv-view3d${className ? ` ${className}` : ''}`} aria-label="3D spatial timeline view">
       <div className="asv-view3d-toolbar">
-        <span className="asv-view3d-title">3D Timeline · {events.length} events</span>
+        <span className="asv-view3d-title">{t('view3dTitle', { count: events.length })}</span>
         <div className="asv-view3d-actions">
-          <Button size="sm" variant="ghost" onClick={() => setResetKey((value) => value + 1)}>Reset Camera</Button>
+          <Button size="sm" variant="ghost" onClick={() => setResetKey((value) => value + 1)}>{t('resetCamera')}</Button>
           <Button size="sm" variant="ghost" onClick={() => setShowLabels((value) => !value)}>
-            {showLabels ? 'Hide Labels' : 'Show Labels'}
+            {showLabels ? t('hideLabels') : t('showLabels')}
           </Button>
           <Button size="sm" variant="secondary" onClick={onFallbackTo2D}>
-            Back to 2D
+            {t('backTo2D')}
           </Button>
         </div>
       </div>
-      <Timeline3DErrorBoundary onFallbackTo2D={onFallbackTo2D}>
-        <Suspense fallback={<div className="asv-view3d-loading" role="status">Loading 3D timeline…</div>}>
+      <Timeline3DErrorBoundary
+        onFallbackTo2D={onFallbackTo2D}
+        failedTitle={t('failed3DTitle')}
+        failedDesc={t('failed3DDesc')}
+        switchLabel={t('switchBack2D')}
+      >
+        <Suspense fallback={<div className="asv-view3d-loading" role="status">{t('loading3D')}</div>}>
           <LazyTimeline3DCanvas
             events={events}
             selectedEventId={selectedEventId}

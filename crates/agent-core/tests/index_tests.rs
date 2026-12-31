@@ -514,3 +514,57 @@ fn compute_stats_overview_sql_matches_in_memory_aggregation() {
     assert_eq!(by_source.0, s1);
     assert_eq!(by_source.1, vec![link]);
 }
+
+#[test]
+fn parent_and_child_indexing_order_never_duplicates_subagent_links() {
+    let mut store = IndexStore::open_in_memory("parser-test-v1").expect("open index");
+    let parent = summary("parent-1", "sessions/rollout-parent.jsonl", 1);
+    let parent_link = SubagentLink {
+        session_id: "child-1".to_owned(),
+        parent_session_id: "parent-1".to_owned(),
+        spawn_event_id: Some("parent-1:4".to_owned()),
+        title: None,
+        status: SessionStatus::Unknown,
+    };
+    store
+        .upsert_file_batch(
+            &state("file-parent", 60, 1),
+            &parent,
+            &[event("parent-1", "parent-1:4", 0, 0, "spawn child")],
+            &[parent_link],
+            &[],
+        )
+        .expect("insert parent first");
+
+    let mut child = summary("child-1", "sessions/rollout-child.jsonl", 1);
+    child.status = SessionStatus::Completed;
+    let child_link = SubagentLink {
+        session_id: "child-1".to_owned(),
+        parent_session_id: "parent-1".to_owned(),
+        spawn_event_id: None,
+        title: Some("Child Worker".to_owned()),
+        status: SessionStatus::Completed,
+    };
+    let mut child_state = state("file-child", 50, 1);
+    child_state.relative_path = "sessions/rollout-child.jsonl".to_owned();
+    store
+        .upsert_file_batch(
+            &child_state,
+            &child,
+            &[event("child-1", "child-1:1", 0, 0, "child message")],
+            &[child_link],
+            &[],
+        )
+        .expect("insert child second");
+
+    let detail = store
+        .get_session_detail("parent-1", 0, 50)
+        .expect("get parent detail")
+        .expect("parent detail exists");
+    assert_eq!(detail.subagents.len(), 1);
+    assert_eq!(
+        detail.subagents[0].spawn_event_id.as_deref(),
+        Some("parent-1:4")
+    );
+    assert_eq!(detail.subagents[0].status, SessionStatus::Completed);
+}

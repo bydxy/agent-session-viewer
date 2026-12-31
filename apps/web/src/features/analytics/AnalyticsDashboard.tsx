@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Table, Tabs, Button } from '@asv/ui';
 import type { CanonicalEvent, JsonValue, SessionDetailPage, StatsOverview } from '../../types';
+import { useI18n } from '../../i18n';
 import './analytics.css';
 
 export interface FileChangeSummary {
@@ -60,38 +61,39 @@ export interface AnalyticsDashboardProps {
   onEventJump?: (sessionId: string, eventId: string) => void;
 }
 
-const formatTokens = (value: number | null): string => value === null ? 'Unknown' : value.toLocaleString();
-
 export function AnalyticsDashboard({ stats, activeSession, onEventJump }: AnalyticsDashboardProps): React.JSX.Element {
+  const { t } = useI18n();
   const [tab, setTab] = useState('models');
   const changes = selectFileChanges(activeSession?.events ?? []);
-  const totalTokens = stats.token_total === null ? `Unknown (${stats.unknown_token_sessions} sessions without usage)` : stats.token_total.toLocaleString();
+  const unknownLabel = t('statusUnknown');
+  const formatTokens = (value: number | null): string => value === null ? unknownLabel : value.toLocaleString();
+  const totalTokens = stats.token_total === null ? t('unknownTokensWithSessions', { count: stats.unknown_token_sessions }) : stats.token_total.toLocaleString();
   return <section className="asv-analytics" aria-label="Analytics dashboard">
-    <div className="asv-analytics-head"><div><p className="asv-eyebrow">Session analytics</p><h1>Analytics</h1></div><span className="asv-analytics-scope">{activeSession ? `Active session · ${activeSession.summary.id}` : 'All indexed sessions'}</span></div>
+    <div className="asv-analytics-head"><div><p className="asv-eyebrow">{t('analyticsEyebrow')}</p><h1>{t('analyticsTitle')}</h1></div><span className="asv-analytics-scope">{activeSession ? t('analyticsScopeSession', { id: activeSession.summary.id }) : t('analyticsScopeAll')}</span></div>
     <div className="asv-analytics-kpis">
-      <article><span>Total Sessions</span><strong>{stats.total_sessions.toLocaleString()}</strong></article>
-      <article><span>Total Events</span><strong>{stats.total_events.toLocaleString()}</strong></article>
-      <article><span>Errors</span><strong>{stats.total_errors.toLocaleString()}</strong></article>
-      <article><span>Total Tokens</span><strong>{totalTokens}</strong></article>
+      <article><span>{t('kpiTotalSessions')}</span><strong>{stats.total_sessions.toLocaleString()}</strong></article>
+      <article><span>{t('kpiTotalEvents')}</span><strong>{stats.total_events.toLocaleString()}</strong></article>
+      <article><span>{t('kpiErrors')}</span><strong>{stats.total_errors.toLocaleString()}</strong></article>
+      <article><span>{t('kpiTotalTokens')}</span><strong>{totalTokens}</strong></article>
     </div>
-    <Tabs items={[{ id: 'models', label: 'Model usage' }, { id: 'tools', label: 'Tool calls' }, { id: 'files', label: 'File changes' }]} value={tab} onChange={setTab} />
+    <Tabs items={[{ id: 'models', label: t('tabModelUsage') }, { id: 'tools', label: t('actionToolCalls') }, { id: 'files', label: t('tabFileChanges') }]} value={tab} onChange={setTab} />
     <div className="asv-analytics-panel">
       {tab === 'models' ? <Table columns={[
-        { key: 'model', header: 'Model' }, { key: 'sessions', header: 'Sessions', numeric: true },
-        { key: 'token_input', header: 'Input tokens', numeric: true, render: (row) => formatTokens(row.token_input) },
-        { key: 'token_output', header: 'Output tokens', numeric: true, render: (row) => formatTokens(row.token_output) },
-        { key: 'token_total', header: 'Total tokens', numeric: true, render: (row) => formatTokens(row.token_total) },
+        { key: 'model', header: t('colModel') }, { key: 'sessions', header: t('colSessions'), numeric: true },
+        { key: 'token_input', header: t('colInputTokens'), numeric: true, render: (row) => formatTokens(row.token_input) },
+        { key: 'token_output', header: t('colOutputTokens'), numeric: true, render: (row) => formatTokens(row.token_output) },
+        { key: 'token_total', header: t('colTotalTokens'), numeric: true, render: (row) => formatTokens(row.token_total) },
       ]} rows={stats.models} getKey={(row) => row.model} /> : null}
       {tab === 'tools' ? <Table columns={[
-        { key: 'tool_name', header: 'Tool' }, { key: 'calls', header: 'Calls', numeric: true },
-        { key: 'errors', header: 'Errors', numeric: true },
-        { key: 'error_rate', header: 'Error rate', numeric: true, render: (row) => row.calls === 0 ? '0%' : `${Math.round((row.errors / row.calls) * 100)}%` },
+        { key: 'tool_name', header: t('colTool') }, { key: 'calls', header: t('colCalls'), numeric: true },
+        { key: 'errors', header: t('colErrors'), numeric: true },
+        { key: 'error_rate', header: t('colErrorRate'), numeric: true, render: (row) => row.calls === 0 ? '0%' : `${Math.round((row.errors / row.calls) * 100)}%` },
       ]} rows={stats.tools} getKey={(row) => row.tool_name} /> : null}
       {tab === 'files' ? <Table columns={[
-        { key: 'path', header: 'Changed file' }, { key: 'patch_count', header: 'Patches', numeric: true }, { key: 'write_count', header: 'Writes', numeric: true },
-        { key: 'jump', header: 'Session / event', render: (row) => <span className="asv-file-jumps">{row.event_ids.map((eventId, index) => <Button key={eventId} size="sm" variant="ghost" onClick={() => onEventJump?.(row.session_ids[index] ?? '', eventId)}>#{eventId}</Button>)}</span> },
+        { key: 'path', header: t('colChangedFile') }, { key: 'patch_count', header: t('colPatches'), numeric: true }, { key: 'write_count', header: t('colWrites'), numeric: true },
+        { key: 'jump', header: t('colSessionEvent'), render: (row) => <span className="asv-file-jumps">{row.event_ids.map((eventId, index) => <Button key={eventId} size="sm" variant="ghost" onClick={() => onEventJump?.(row.session_ids[index] ?? '', eventId)}>#{eventId}</Button>)}</span> },
       ]} rows={changes} getKey={(row) => row.path} /> : null}
-      {tab === 'files' && changes.length === 0 ? <p className="asv-empty">No file changes found in the active session.</p> : null}
+      {tab === 'files' && changes.length === 0 ? <p className="asv-empty">{t('noFileChanges')}</p> : null}
     </div>
   </section>;
 }

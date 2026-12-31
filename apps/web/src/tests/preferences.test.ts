@@ -16,6 +16,9 @@ describe('app preferences', () => {
     expect(result.current.preferences.sidebarWidth).toBe(220);
     expect(result.current.preferences.inspectorWidth).toBe(420);
     expect(result.current.preferences.uiScale).toBe(150);
+    expect(result.current.preferences.language).toBe('en');
+    act(() => result.current.setLanguage('zh-CN'));
+    expect(result.current.preferences.language).toBe('zh-CN');
+    expect(document.documentElement.lang).toBe('zh-CN');
   });
 });
-

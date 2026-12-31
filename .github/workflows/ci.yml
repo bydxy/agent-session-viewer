@@ -64,6 +64,8 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+      - name: Install Playwright Chromium for Windows E2E
+        run: npx playwright install chromium
       - name: Run Playwright E2E and performance verification
         run: npx playwright test
       - name: Build desktop executable without installer bundle

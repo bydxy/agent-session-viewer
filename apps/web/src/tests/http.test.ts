@@ -15,5 +15,3 @@ describe('HTTP transport', () => {
     await expect(client.listSessions()).rejects.toMatchObject({ code: 'http_error', details: { status: 500 } });
   });
 });
-
-

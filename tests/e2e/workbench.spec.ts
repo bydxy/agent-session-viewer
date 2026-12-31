@@ -271,4 +271,51 @@ test.describe('Agent Session Viewer E2E & visual verification', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('defaults to English, toggles to Simplified Chinese cleanly, and fits compact widths', async ({ page }) => {
+    server = await startServer();
+    const errors: string[] = [];
+    attachGuards(page, errors);
+
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.goto(server.url, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('.asv-timeline-row').first()).toBeVisible();
+
+    await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe('en');
+    const langToggle = page.locator('.asv-lang-toggle');
+    await expect(langToggle).toHaveText('EN');
+    await expect(page.getByRole('tab', { name: 'Timeline' })).toBeVisible();
+
+    await langToggle.click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe('zh-CN');
+    await expect(langToggle).toHaveText('中文');
+    await expect(page.getByRole('tab', { name: '时间线' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '智能体' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '统计' })).toBeVisible();
+    await expect(page.getByText('只读')).toBeVisible();
+
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    await assertNoOverflowAndCapture(page, 'desktop-1280x820-zh-cn-light');
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    await assertNoOverflowAndCapture(page, 'desktop-1280x820-zh-cn-dark');
+
+    await page.setViewportSize({ width: 720, height: 520 });
+    await page.waitForTimeout(150);
+    await assertNoOverflowAndCapture(page, 'min-720x520-zh-cn-dark');
+
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.getByRole('button', { name: '打开设置' }).click();
+    const settingsDialog = page.getByRole('dialog');
+    await expect(settingsDialog).toBeVisible();
+    const languageSelect = settingsDialog.getByRole('button', { name: '语言' });
+    await expect(languageSelect).toContainText('简体中文');
+    await assertNoOverflowAndCapture(page, 'desktop-1280x820-zh-cn-settings');
+    await languageSelect.click();
+    await page.getByRole('menuitem', { name: 'English' }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe('en');
+    await expect(langToggle).toHaveText('EN');
+    await page.keyboard.press('Escape');
+
+    expect(errors).toEqual([]);
+  });
 });

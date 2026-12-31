@@ -99,6 +99,8 @@ impl IndexStore {
                  PRAGMA synchronous = NORMAL;
                  PRAGMA foreign_keys = ON;
                  PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -16384;
+                 PRAGMA wal_autocheckpoint = 2000;
                  PRAGMA busy_timeout = 5000;",
             )
             .map_err(db_error)
@@ -458,6 +460,37 @@ impl IndexStore {
         )
         .map_err(db_error)?;
         for link in subagents {
+            if link.spawn_event_id.is_none() {
+                let existing: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM subagents WHERE session_id = ?1 AND parent_session_id = ?2",
+                        params![link.session_id, link.parent_session_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                if existing > 0 {
+                    tx.execute(
+                        "UPDATE subagents
+                         SET title = COALESCE(title, ?3),
+                             status = CASE WHEN status = 'unknown' AND ?4 != 'unknown' THEN ?4 ELSE status END
+                         WHERE session_id = ?1 AND parent_session_id = ?2",
+                        params![
+                            link.session_id,
+                            link.parent_session_id,
+                            link.title,
+                            session_status_text(link.status)
+                        ],
+                    )
+                    .map_err(db_error)?;
+                    continue;
+                }
+            } else {
+                tx.execute(
+                    "DELETE FROM subagents WHERE session_id = ?1 AND parent_session_id = ?2 AND spawn_event_id IS NULL",
+                    params![link.session_id, link.parent_session_id],
+                )
+                .map_err(db_error)?;
+            }
             tx.execute(
                 "INSERT INTO subagents(session_id,parent_session_id,spawn_event_id,title,status) VALUES(?1,?2,?3,?4,?5)
                  ON CONFLICT(session_id,parent_session_id,spawn_event_id) DO UPDATE SET title=excluded.title,status=excluded.status",
@@ -482,6 +515,28 @@ impl IndexStore {
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)
+    }
+
+    /// Count matching sessions directly in SQLite without deserializing summaries.
+    pub fn count_sessions(
+        &self,
+        query: Option<&str>,
+        filter_status: Option<SessionStatus>,
+    ) -> Result<u64, CoreError> {
+        let query_pattern = query.map(|value| format!("%{value}%"));
+        let status = filter_status.map(session_status_text);
+        let total: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*)
+                 FROM sessions
+                 WHERE (?1 IS NULL OR id LIKE ?2 OR title LIKE ?2 OR cwd_display LIKE ?2)
+                   AND (?3 IS NULL OR status = ?3)",
+                params![query, query_pattern, status],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        Ok(total as u64)
     }
 
     /// List session summaries with optional text and status filters.
@@ -613,6 +668,23 @@ impl IndexStore {
             })
             .map_err(db_error)?;
         links.collect::<Result<Vec<_>, _>>().map_err(db_error)
+    }
+
+    /// Check whether an event id belongs to the specified session without loading event payloads.
+    pub fn event_belongs_to_session(
+        &self,
+        session_id: &str,
+        event_id: &str,
+    ) -> Result<bool, CoreError> {
+        let exists: i64 = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1 AND id = ?2)",
+                params![session_id, event_id],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        Ok(exists == 1)
     }
 
     /// Lazily decode only one event's raw JSON payload.

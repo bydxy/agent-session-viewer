@@ -72,8 +72,21 @@
 
 | 实测项目 | 实测结果 | 对应基线 / 说明 |
 | --- | --- | --- |
-| 10k 已索引归档冷启动 TTI | `361 ms` | 基线 `< 600 ms`（通过） |
-| 10k 索引 HTTP + FTS5 检索接口 RTT | `20.3 ms`（含 UI 180ms 防抖总计 `274 ms`） | 基线 `< 150 ms`（通过） |
-| 10k 事件 `@tanstack/react-virtual` 滚动 | `148 fps`（`avgDeltaMs = 6.75 ms`，DOM 仅挂载 `14–23` 行，滚动高度 `926,825 px`） | 基线稳定 `60 fps`（通过） |
-| Vite 生产产物主 JS / 主 CSS | 主 JS `355.91 kB`（gzip `109.14 kB`）、主 CSS `54.17 kB`（gzip `8.32 kB`） | `timeline3d` 按需分包 `8.52 kB` JS + `1.96 kB` CSS |
-| Windows Tauri 2 发布版进程内存（沙箱运行 `fixtures/sanitized/`） | Rust 桌面宿主 `34.84 MB` RSS | 源目录 8 个测试文件 SHA-256 零修改验证通过 |
+| 10k 已索引归档冷启动 TTI | `290 ms` | 基线 `< 600 ms`（通过，`v0.1.1` Playwright 实测） |
+| 10k 索引 HTTP + FTS5 检索接口 RTT | `20.8 ms`（含 UI 防抖总计 `279 ms`） | 基线 `< 150 ms`（通过） |
+| 10k 事件 `@tanstack/react-virtual` 滚动 | `139.6 fps`（`avgDeltaMs = 7.16 ms`，DOM 仅挂载 `14–23` 行，滚动高度 `926,825 px`） | 基线稳定 `60 fps`（通过） |
+| Vite 生产产物主 JS / 主 CSS | 主 JS `374.26 kB`（gzip `115.89 kB`）、主 CSS `54.24 kB`（gzip `8.33 kB`） | 含 `i18n` 双语词典；`timeline3d` 独立分包 `8.52 kB` JS + `1.96 kB` CSS |
+| Windows Tauri 2 发布版进程内存（沙箱运行 `fixtures/sanitized/`） | Rust 桌面宿主 `35.15 MB` RSS（WebView2 6 进程合计 `446.59 MB`） | NSIS `0.1.1` 安装后实测，源目录 `8/8` 文件 SHA-256 零修改 |
+
+### 4.3 `v0.1.1` 大容量归档非阻塞冷启动与并发读写实测（811 文件 / 1.914 GB）
+
+针对真实大体积归档场景（合成隔离 `TempDir` 共 `811` 个 rollout 文件、`2,055,126,715 B` / `1.914 GB`、`51,093` 条事件），使用 `agent-desktop.exe` 与 `--release` `bench_desktop_191gb` 实测结果如下：
+
+| 实测项目 | 实测结果 | 技术机制说明 |
+| --- | --- | --- |
+| 桌面端 GUI 冷启动原生窗口呈现（`bench-191gb.ps1`） | **`167 ms`** | `DesktopBackend::new()` 仅打开 WAL 连接，完全移除同步 `sync_once()` 阻塞 |
+| `DesktopBackend::new()` / `ArchiveWatcher::start()` | `32.77–36.36 ms`（冷）/ `4.54 ms`（热） · Watcher `0.34–0.42 ms` | 后台 `spawn_blocking` 独立写库，按 `mtime_ns DESC` 倒序优先入库最新会话 |
+| 首批最新会话前端可见延迟（`first_batch_ms`） | **`125.66–129.46 ms`** | 解析首份最新会话及每 `250 ms` / `6` 文件增量推送 `archive://updated` |
+| 1.914 GB 后台建库期间前端并发查询耗时 | 列表 `0.63 ms`（短窗）/ `78.85 ms`（460 次并发峰值）、详情 `19.75 ms` | 读写连接分离 + `count_sessions` / `event_belongs_to_session` SQL 索引定位 + `write_lock` |
+| 后台建库中途关闭桌面窗口中止耗时 | **`108 ms`**（GUI `WM_CLOSE`）/ `255.55 ms`（核心测试取消） | 文件与分块粒度的 `ShutdownToken` 协作中断 |
+| 811 文件 / 1.914 GB 热启动复扫与全量冷建库 | 热复扫 `436.32 ms` · 全量冷建库 `144.64 s`（后台运行不阻塞 UI） | `Redactor::shared()` 全局正则缓存与零拷贝 `Cow` 快路径 |

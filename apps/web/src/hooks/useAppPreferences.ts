@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { applyTheme, setReducedMotion } from '@asv/ui';
 import type { ThemeMode } from '@asv/ui';
+import { isUiLanguage, type UiLanguage } from '../i18n';
 
 export interface AppPreferences {
+  language: UiLanguage;
   theme: ThemeMode;
   reducedMotion: boolean;
   uiScale: number;
@@ -13,7 +15,7 @@ export interface AppPreferences {
 
 export const APP_PREFERENCES_STORAGE_KEY = 'asv.preferences';
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
-  theme: 'system', reducedMotion: false, uiScale: 100, sidebarWidth: 280, inspectorWidth: 320, followTail: true,
+  language: 'en', theme: 'system', reducedMotion: false, uiScale: 100, sidebarWidth: 280, inspectorWidth: 320, followTail: true,
 };
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, Math.round(value)));
@@ -27,6 +29,7 @@ const readPreferences = (storage: Storage | undefined): AppPreferences => {
     if (typeof parsed !== 'object' || parsed === null) return { ...DEFAULT_APP_PREFERENCES };
     const value = parsed as Record<string, unknown>;
     return {
+      language: isUiLanguage(value.language) ? value.language : DEFAULT_APP_PREFERENCES.language,
       theme: isTheme(value.theme) ? value.theme : DEFAULT_APP_PREFERENCES.theme,
       reducedMotion: typeof value.reducedMotion === 'boolean' ? value.reducedMotion : DEFAULT_APP_PREFERENCES.reducedMotion,
       uiScale: typeof value.uiScale === 'number' && Number.isFinite(value.uiScale) ? clamp(value.uiScale, 80, 150) : DEFAULT_APP_PREFERENCES.uiScale,
@@ -42,6 +45,7 @@ const readPreferences = (storage: Storage | undefined): AppPreferences => {
 export const useAppPreferences = (storage?: Storage): {
   preferences: AppPreferences;
   updatePreferences: (patch: Partial<AppPreferences>) => void;
+  setLanguage: (language: UiLanguage) => void;
   setTheme: (theme: ThemeMode) => void;
   setReducedMotionPreference: (reducedMotion: boolean) => void;
   setUiScale: (uiScale: number) => void;
@@ -55,6 +59,7 @@ export const useAppPreferences = (storage?: Storage): {
     setPreferences((current) => ({
       ...current,
       ...patch,
+      language: patch.language && isUiLanguage(patch.language) ? patch.language : current.language,
       theme: patch.theme && isTheme(patch.theme) ? patch.theme : current.theme,
       reducedMotion: typeof patch.reducedMotion === 'boolean' ? patch.reducedMotion : current.reducedMotion,
       uiScale: typeof patch.uiScale === 'number' && Number.isFinite(patch.uiScale) ? clamp(patch.uiScale, 80, 150) : current.uiScale,
@@ -67,6 +72,9 @@ export const useAppPreferences = (storage?: Storage): {
   useEffect(() => {
     applyTheme(preferences.theme);
     setReducedMotion(preferences.reducedMotion);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = preferences.language;
+    }
     try { resolvedStorage?.setItem(APP_PREFERENCES_STORAGE_KEY, JSON.stringify(preferences)); } catch {
       // Storage can be unavailable or quota-limited. Runtime preferences still apply.
     }
@@ -75,6 +83,7 @@ export const useAppPreferences = (storage?: Storage): {
   return {
     preferences,
     updatePreferences,
+    setLanguage: (language) => updatePreferences({ language }),
     setTheme: (theme) => updatePreferences({ theme }),
     setReducedMotionPreference: (reducedMotion) => updatePreferences({ reducedMotion }),
     setUiScale: (uiScale) => updatePreferences({ uiScale }),

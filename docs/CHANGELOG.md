@@ -4,6 +4,20 @@
 
 ---
 
+## [0.1.1] - 2026-12-31
+
+### Added
+- `T-504`：新增界面双语切换系统（[i18n/index.ts](../apps/web/src/i18n/index.ts)），默认 `English`（`en`），支持工具栏快捷按钮（`EN`/`中文`）与设置面板自定义 `Select` 切换为 `简体中文`（`zh-CN`）并持久化；补充双语紧凑宽度（`1280×820`、`720×520`）Playwright 自动化与截图回归。
+- 新增 `sync_codex_home_streaming` 后台流式索引与 `Redactor::shared()` 全局缓存，按最新修改时间优先增量写入并实时推送 `archive://updated`（含 `indexing_in_progress` 状态标记）。
+- 新增 `--release` 大容量基准工具 [bench_desktop_191gb.rs](../apps/desktop/src-tauri/examples/bench_desktop_191gb.rs)，实测 `811` 文件 / `1.914 GB` 模拟归档：桌面窗口 `167 ms` 秒开、首批会话 `125.66–129.46 ms` 可见、后台建库期并发查询延迟 `< 80 ms`、关闭窗口 `108 ms` 干净退出。
+
+### Fixed
+- 修复 `DesktopBackend::new()` 与 `ArchiveWatcher::start()` 启动阶段同步阻塞问题，改为独立 WAL 读写连接（`write_lock`）+ `ShutdownToken` 细粒度取消；修复 `list_sessions` 与 `event_raw` 全表扫描（改用 SQL `count_sessions` 与 `event_belongs_to_session`）及单条超长 JSON 预览限流（默认 120 条/页、单字符串预览上限 `16,384` 字符）。
+- 修复倒序增量索引下 `subagents` 表出现重复子会话记录、修复 `useI18n()` 引用不稳导致导出预览对话框输入时重置预览、统一英文界面显式使用 `en-US` 日期格式。
+- 修复云端 CI 中 9 个前端源文件末尾空行及 Windows Job 缺少 `npx playwright install chromium` 问题（[.github/workflows/ci.yml](../.github/workflows/ci.yml)）。
+
+---
+
 ## [0.1.0] - 2026-12-30
 
 ### Added

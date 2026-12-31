@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Button, CodeBlock, ContextMenu, DiffViewer, Tabs, Tooltip } from '@asv/ui';
 import type { CanonicalEvent, SessionSummary } from '../../types';
+import { useI18n } from '../../i18n';
 import './timeline.css';
 
 export interface TimelineWorkspaceProps {
@@ -22,13 +23,13 @@ export interface TimelineWorkspaceProps {
 const PREVIEW_LIMIT = 20_000;
 const PREVIEW_LINES = 200;
 
-const formatTime = (timestamp: string | null): string => {
-  if (!timestamp) return 'Unknown time';
+const formatTime = (timestamp: string | null, unknownLabel: string): string => {
+  if (!timestamp) return unknownLabel;
   const value = new Date(timestamp);
   return Number.isNaN(value.getTime()) ? timestamp : value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 };
 
-const metricValue = (value: number | null | undefined): string => value === null || value === undefined ? 'Unknown' : value.toLocaleString();
+const metricValue = (value: number | null | undefined, unknownLabel: string): string => value === null || value === undefined ? unknownLabel : value.toLocaleString();
 
 const getPreview = (text: string, expanded: boolean): { text: string; remaining: number } => {
   if (expanded) return { text, remaining: 0 };
@@ -39,26 +40,29 @@ const getPreview = (text: string, expanded: boolean): { text: string; remaining:
 };
 
 function EventPreview({ event }: { event: CanonicalEvent }): React.JSX.Element {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const preview = getPreview(event.summary, expanded);
   return <div className="asv-timeline-preview">
     <p className="asv-timeline-summary">{preview.text}</p>
-    {preview.remaining > 0 ? <Button size="sm" variant="ghost" onClick={(click) => { click.stopPropagation(); setExpanded(true); }}>Expand remaining {preview.remaining.toLocaleString()} chars</Button> : null}
+    {preview.remaining > 0 ? <Button size="sm" variant="ghost" onClick={(click) => { click.stopPropagation(); setExpanded(true); }}>{t('expandRemainingChars', { count: preview.remaining.toLocaleString() })}</Button> : null}
   </div>;
 }
 
 function ExpandedEventDetail({ event }: { event: CanonicalEvent }): React.JSX.Element {
+  const { t } = useI18n();
   const [tab, setTab] = useState('payload');
   const payloadText = JSON.stringify(event.data, null, 2);
   const lines = payloadText.split('\n').map((line, index) => ({ type: line.startsWith('+') ? 'add' as const : line.startsWith('-') ? 'del' as const : 'context' as const, text: line, oldLine: index + 1, newLine: index + 1 }));
   const hasDiff = event.tool_name === 'apply_patch' || payloadText.includes('*** Begin Patch') || payloadText.split('\n').some((line) => line.startsWith('diff --') || line.startsWith('@@'));
   return <div className="asv-timeline-detail">
-    <Tabs items={[{ id: 'payload', label: 'Payload' }, { id: 'raw', label: 'Event JSON' }]} value={tab} onChange={setTab} />
+    <Tabs items={[{ id: 'payload', label: t('tabPayload') }, { id: 'raw', label: t('tabRawJson') }]} value={tab} onChange={setTab} />
     {tab === 'payload' && hasDiff ? <DiffViewer lines={lines} /> : <CodeBlock code={tab === 'raw' ? JSON.stringify(event.raw, null, 2) : payloadText} language="json" />}
   </div>;
 }
 
 export function TimelineWorkspace({ summary: summaryProp, session, events, hasMore, has_more, offset = 0, selectedEventId, onLoadOlder, onLoadMore, onSelectEvent, onInspectEvent, className }: TimelineWorkspaceProps): React.JSX.Element {
+  const { t } = useI18n();
   const summary = summaryProp ?? session;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [followTail, setFollowTail] = useState(true);
@@ -155,23 +159,26 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
     if (target) handleSelect(target);
   };
 
+  const unknownTime = t('unknownTime');
+  const unknownMetric = t('statusUnknown');
+
   return <section className={`asv-timeline-workspace${className ? ` ${className}` : ''}`}>
     <header className="asv-timeline-header">
-      <div className="asv-timeline-title"><h2>{summary?.title ?? 'Execution timeline'}</h2><span className="asv-session-id">{summary?.id ?? 'No session selected'}</span></div>
-      <div className="asv-timeline-metrics" aria-label="Session metrics">
-        <span>Status <strong>{summary?.status ?? 'unknown'}</strong></span><span>Model <strong>{summary?.model ?? 'Unknown'}</strong></span>
-        <span>Events <strong>{metricValue(summary?.event_count ?? events.length)}</strong></span><span>Tool calls <strong>{metricValue(summary?.tool_calls ?? toolCalls.length)}</strong></span>
-        <span>Errors <strong>{metricValue(summary?.errors ?? errors.length)}</strong></span><span>Tokens <strong>{metricValue(summary?.token_total)}</strong></span><span>Input <strong>{metricValue(summary?.token_input)}</strong></span><span>Output <strong>{metricValue(summary?.token_output)}</strong></span>
+      <div className="asv-timeline-title"><h2>{summary?.title ?? t('executionTimeline')}</h2><span className="asv-session-id">{summary?.id ?? t('noSessionSelected')}</span></div>
+      <div className="asv-timeline-metrics" aria-label={t('sessionMetricsAria')}>
+        <span>{t('metricStatus')} <strong>{summary?.status ?? 'unknown'}</strong></span><span>{t('metricModel')} <strong>{summary?.model ?? unknownMetric}</strong></span>
+        <span>{t('metricEvents')} <strong>{metricValue(summary?.event_count ?? events.length, unknownMetric)}</strong></span><span>{t('metricToolCalls')} <strong>{metricValue(summary?.tool_calls ?? toolCalls.length, unknownMetric)}</strong></span>
+        <span>{t('metricErrors')} <strong>{metricValue(summary?.errors ?? errors.length, unknownMetric)}</strong></span><span>{t('metricTokens')} <strong>{metricValue(summary?.token_total, unknownMetric)}</strong></span><span>{t('metricInput')} <strong>{metricValue(summary?.token_input, unknownMetric)}</strong></span><span>{t('metricOutput')} <strong>{metricValue(summary?.token_output, unknownMetric)}</strong></span>
       </div>
     </header>
     <div className="asv-timeline-actions">
-      <Button size="sm" variant="ghost" onClick={() => { const first = errors[0]; if (first) handleSelect(first); }}>Errors</Button>
-      <Button size="sm" variant="ghost" aria-label="Previous Error" onClick={() => jumpError(-1)}>Previous Error</Button>
-      <Button size="sm" variant="ghost" aria-label="Next Error" onClick={() => jumpError(1)}>Next Error</Button>
-      <Button size="sm" variant="ghost" onClick={() => { const first = toolCalls[0]; if (first) handleSelect(first); }}>Tool Calls</Button>
-      <Button size="sm" variant={followTail ? 'primary' : 'secondary'} onClick={() => { if (!followTail) jumpToBottom(); else setFollowTail(false); }}>Follow Tail {followTail ? 'On' : 'Off'}</Button>
-      {offset > 0 && onLoadOlder ? <Button size="sm" variant="ghost" onClick={onLoadOlder}>Load Older</Button> : null}
-      {(hasMore ?? has_more) && onLoadMore ? <Button size="sm" variant="ghost" onClick={onLoadMore}>Load More</Button> : null}
+      <Button size="sm" variant="ghost" onClick={() => { const first = errors[0]; if (first) handleSelect(first); }}>{t('actionErrors')}</Button>
+      <Button size="sm" variant="ghost" aria-label={t('actionPrevError')} onClick={() => jumpError(-1)}>{t('actionPrevError')}</Button>
+      <Button size="sm" variant="ghost" aria-label={t('actionNextError')} onClick={() => jumpError(1)}>{t('actionNextError')}</Button>
+      <Button size="sm" variant="ghost" onClick={() => { const first = toolCalls[0]; if (first) handleSelect(first); }}>{t('actionToolCalls')}</Button>
+      <Button size="sm" variant={followTail ? 'primary' : 'secondary'} onClick={() => { if (!followTail) jumpToBottom(); else setFollowTail(false); }}>{followTail ? t('followTailOn') : t('followTailOff')}</Button>
+      {offset > 0 && onLoadOlder ? <Button size="sm" variant="ghost" onClick={onLoadOlder}>{t('loadOlder')}</Button> : null}
+      {(hasMore ?? has_more) && onLoadMore ? <Button size="sm" variant="ghost" onClick={onLoadMore}>{t('loadMore')}</Button> : null}
     </div>
     <div className="asv-timeline-scroll" ref={scrollRef} onScroll={updateScrollState} onClick={() => setContext(null)}>
       <div className="asv-timeline-virtual" style={{ height: `${virtualizer.getTotalSize() || events.length * 92}px` }}>
@@ -182,7 +189,7 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
           return <article key={item.id} data-index={virtualRow.index} ref={virtualizer.measureElement} className={`asv-timeline-row${active ? ' is-selected' : ''}`} style={{ transform: `translateY(${virtualRow.start}px)` }} onClick={() => handleSelect(item)} onContextMenu={(click) => { click.preventDefault(); click.stopPropagation(); setContext({ x: click.clientX, y: click.clientY, event: item }); }}>
             <div className={`asv-timeline-status is-${item.status}`} aria-label={`status ${item.status}`}>{item.status === 'error' ? '×' : ''}</div>
             <div className="asv-timeline-card">
-              <div className="asv-timeline-meta"><span className="asv-ordinal">#{item.ordinal}</span><time>{formatTime(item.timestamp)}</time><span className="asv-actor">{item.actor}</span><span className="asv-kind">{item.tool_name ?? item.kind}</span>{item.compatibility !== 'supported' ? <span className={`asv-compatibility is-${item.compatibility}`}>{item.compatibility}</span> : null}</div>
+              <div className="asv-timeline-meta"><span className="asv-ordinal">#{item.ordinal}</span><time>{formatTime(item.timestamp, unknownTime)}</time><span className="asv-actor">{item.actor}</span><span className="asv-kind">{item.tool_name ?? item.kind}</span>{item.compatibility !== 'supported' ? <span className={`asv-compatibility is-${item.compatibility}`}>{item.compatibility}</span> : null}</div>
               <EventPreview event={item} />
               <Tooltip content={`${item.source.file}:${item.source.line} · ${item.source.byte_offset}`}><span className="asv-source">{item.source.file}:{item.source.line} · {item.source.byte_offset}</span></Tooltip>
               {active ? <ExpandedEventDetail event={item} /> : null}
@@ -190,9 +197,8 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
           </article>;
         })}
       </div>
-      {newEventCount > 0 ? <button type="button" className="asv-follow-tail-pill" onClick={jumpToBottom}>New {newEventCount} events arrived · Jump to bottom</button> : null}
+      {newEventCount > 0 ? <button type="button" className="asv-follow-tail-pill" onClick={jumpToBottom}>{t('newEventsJump', { count: newEventCount })}</button> : null}
     </div>
-    {context ? <ContextMenu open x={context.x} y={context.y} items={[{ id: 'copy', label: 'Copy Redacted Summary' }, { id: 'details', label: 'Inspect Event Details' }, { id: 'raw', label: 'Inspect Raw JSON' }]} onClose={() => setContext(null)} onSelect={(item) => { if (item.id === 'copy') { void navigator.clipboard?.writeText(context.event.summary.replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,]+/gi, '$1=[REDACTED]')); } else { onInspectEvent?.(context.event); } }} /> : null}
+    {context ? <ContextMenu open x={context.x} y={context.y} items={[{ id: 'copy', label: t('ctxCopySummary') }, { id: 'details', label: t('ctxInspectDetails') }, { id: 'raw', label: t('ctxInspectRaw') }]} onClose={() => setContext(null)} onSelect={(item) => { if (item.id === 'copy') { void navigator.clipboard?.writeText(context.event.summary.replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,]+/gi, '$1=[REDACTED]')); } else { onInspectEvent?.(context.event); } }} /> : null}
   </section>;
 }
-

@@ -12,7 +12,7 @@
   </p>
   <p>
     <a href="https://github.com/bydxy/agent-session-viewer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/bydxy/agent-session-viewer?style=flat-square&color=1f2937" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/release-v0.1.0-1f6feb?style=flat-square" alt="v0.1.0" />
+    <img src="https://img.shields.io/badge/release-v0.1.1-1f6feb?style=flat-square" alt="v0.1.1" />
     <img src="https://img.shields.io/badge/scope-仅支持%20Codex-0f766e?style=flat-square" alt="Codex" />
     <img src="https://img.shields.io/badge/desktop-Windows%20Tauri%202-334155?style=flat-square" alt="Windows Tauri 2" />
   </p>
@@ -34,7 +34,8 @@
 
 - **绝对只读源数据**：永不写入、修改、截断或删除 `CODEX_HOME` 下的原始日志，也永不重放历史命令；界面展示、快捷复制与文件导出均通过 `redact` 脱敏引擎，文件导出前强制要求确认脱敏预览并禁止写入 `CODEX_HOME`。
 - **流式分块解析核心（`agent-core`）**：支持 `.jsonl` 与 `.jsonl.zst`（Zstandard）按 `1,000` 条分块流式解析、基于字节偏移的毫秒级增量追尾、以及可随时重建的 WAL SQLite + `events_fts`（`content=''`, `detail='none'`），10 万事件建库峰值内存稳定在 **约 21 MB RSS**。
-- **2D 优先工作台与按需 3D 层**：原生无边框浅/深色桌面界面（适配 `1280×820` 至 `720×520` 与 Windows HiDPI），虚拟时间线承载万级事件仅挂载 `14–23` 个 DOM 节点；内置 `Ctrl+K` 全局全文检索、多智能体调用关系图、SQL 聚合统计面板，以及独立分包懒加载的可选 3D 视图（无 WebGL 自动回退 2D）。
+- **2D 优先工作台与按需 3D 层**：原生无边框浅/深色桌面界面（适配 `1280×820` 至 `720×520` 与 Windows HiDPI），内置 **English / 简体中文** 实时切换（默认英文）；虚拟时间线承载万级事件仅挂载 `14–23` 个 DOM 节点；内置 `Ctrl+K` 全局全文检索、多智能体调用关系图、SQL 聚合统计面板，以及独立分包懒加载的可选 3D 视图（无 WebGL 自动回退 2D）。
+- **非阻塞后台流式索引**：启动时仅毫秒级打开 WAL SQLite（`811` 文件 / `1.914 GB` 隔离压测窗口 `167 ms` 秒开），按最新会话倒序流式入库并实时增量渲染，建库全程不阻塞 UI 交互。
 - **面向格式演进的容错**：单行 JSONL 损坏会发出可恢复的 `parse_error` 事件而不中断读取；未知顶层记录类型或扩展字段完整保留于 `raw` 与 `extensions` 中降级查看。
 
 ## 技术架构
@@ -60,7 +61,8 @@ flowchart LR
 | 10,000 事件（`1.79 MB` JSONL） | 全量扫描 / 重建索引 / 峰值 RSS | `2058.75 ms` / `1103.84 ms` / `20.11 MB` |
 | 50,000 事件（`8.97 MB` JSONL） | 全量扫描 / SQL 统计 / 峰值 RSS | `4971.95 ms` / `124.38 ms` / `20.73 MB` |
 | 100,000 事件（`17.94 MB` JSONL） | 全量扫描 / FTS5 搜索 / 峰值 RSS | `9590.78 ms` / `80.58 ms` / `20.88 MB` |
-| 前端 10k 工作台 | 冷启动 TTI / 检索 RTT / 虚拟滚动帧率 | `361 ms` / `20.3 ms` / `148 fps` |
+| 前端 10k 工作台 | 冷启动 TTI / 检索 RTT / 虚拟滚动帧率 | `290 ms` / `20.8 ms` / `139.6 fps` |
+| 桌面端大容量归档（`811` 文件 / `1.914 GB`） | 原生窗口秒开 / 首批会话可见 / 中途退出 | `167 ms` / `125.66–129.46 ms` / `108 ms` |
 
 完整优化前/后对比、架构原理与产物体积预算见 [docs/PERFORMANCE.md](./docs/PERFORMANCE.md)。
 

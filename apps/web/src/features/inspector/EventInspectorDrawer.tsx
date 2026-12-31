@@ -16,4 +16,3 @@ export function EventInspectorDrawer({ open, event, sessionId, client, onClose, 
   if (!event) return null;
   return <Drawer open={open} title="Event inspector" onClose={onClose} docked={docked}><EventInspectorPanel event={event} {...(sessionId ? { sessionId } : {})} client={client} /></Drawer>;
 }
-

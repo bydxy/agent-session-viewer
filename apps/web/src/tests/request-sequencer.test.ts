@@ -21,4 +21,3 @@ describe('RequestSequencer', () => {
     expect(sequencer.isCurrent(request.sequence)).toBe(false);
   });
 });
-

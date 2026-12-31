@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SessionSidebar } from '../features/sessions';
@@ -74,6 +74,55 @@ describe('GlobalSearchPanel', () => {
     await waitFor(() => expect(screen.queryByText('old')).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: /npm test completed/ }));
     expect(onSelectHit).toHaveBeenCalledWith('session-1', 'event-1', 4);
+  });
+
+  it('throttles continuous archive updates during background indexing without request storms', async () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Set<(batch: { added_sessions: number; updated_session_ids: string[]; new_events: number; parse_errors: number; indexing_in_progress: boolean }) => void>();
+      const client = createInMemorySessionViewerClient();
+      const listSpy = vi.spyOn(client, 'listSessions');
+      client.subscribeArchiveUpdates = async (handler) => {
+        listeners.add(handler);
+        return () => { listeners.delete(handler); };
+      };
+
+      render(<SessionSidebar client={client} />);
+      await act(async () => {
+        await vi.runAllTimersAsync();
+      });
+      const initialCalls = listSpy.mock.calls.length;
+      expect(initialCalls).toBe(1);
+
+      await act(async () => {
+        for (let i = 0; i < 15; i += 1) {
+          listeners.forEach((handler) => handler({
+            added_sessions: 1,
+            updated_session_ids: [`bg-${i}`],
+            new_events: 5,
+            parse_errors: 0,
+            indexing_in_progress: true,
+          }));
+        }
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(listSpy.mock.calls.length - initialCalls).toBeLessThanOrEqual(2);
+
+      // Final completion flushes immediately.
+      await act(async () => {
+        listeners.forEach((handler) => handler({
+          added_sessions: 0,
+          updated_session_ids: [],
+          new_events: 0,
+          parse_errors: 0,
+          indexing_in_progress: false,
+        }));
+        await vi.runAllTimersAsync();
+      });
+      expect(listSpy.mock.calls.length).toBeGreaterThan(initialCalls);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -117,4 +117,24 @@ describe('App integrated workbench', () => {
     await waitFor(() => expect(screen.getByText('Sample fixture preview')).toBeTruthy());
     await waitFor(() => expect(screen.getByText('Inspector · #0')).toBeTruthy());
   });
+
+  it('defaults to English and toggles UI language to Simplified Chinese cleanly', async () => {
+    localStorage.clear();
+    const client = createInMemorySessionViewerClient({
+      sessions: [session],
+      details: [{ summary: session, events, total_events: events.length, offset: 0, has_more: false, subagents: [] }],
+    });
+    render(<App client={client} />);
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Timeline' })).toBeTruthy());
+    expect(document.documentElement.lang).toBe('en');
+
+    fireEvent.click(screen.getByRole('button', { name: /Switch language|语言/i }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '时间线' })).toBeTruthy());
+    expect(screen.getByRole('button', { name: '打开设置' })).toBeTruthy();
+    expect(screen.getByText('设置')).toBeTruthy();
+    expect(document.documentElement.lang).toBe('zh-CN');
+
+    fireEvent.click(screen.getByRole('button', { name: '打开设置' }));
+    await waitFor(() => expect(screen.getByText('语言')).toBeTruthy());
+  });
 });
