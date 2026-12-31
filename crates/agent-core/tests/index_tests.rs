@@ -526,9 +526,11 @@ fn parent_and_child_indexing_order_never_duplicates_subagent_links() {
         title: None,
         status: SessionStatus::Unknown,
     };
+    let mut parent_state = state("file-parent", 60, 1);
+    parent_state.relative_path = "sessions/rollout-parent.jsonl".to_owned();
     store
         .upsert_file_batch(
-            &state("file-parent", 60, 1),
+            &parent_state,
             &parent,
             &[event("parent-1", "parent-1:4", 0, 0, "spawn child")],
             &[parent_link],
@@ -552,10 +554,24 @@ fn parent_and_child_indexing_order_never_duplicates_subagent_links() {
             &child_state,
             &child,
             &[event("child-1", "child-1:1", 0, 0, "child message")],
-            &[child_link],
+            std::slice::from_ref(&child_link),
             &[],
         )
         .expect("insert child second");
+
+    // Incremental chunk/tail append on parent must retain earlier chunk spawn link.
+    let mut parent_append = state("file-parent", 120, 2);
+    parent_append.relative_path = "sessions/rollout-parent.jsonl".to_owned();
+    store
+        .upsert_file_batch_with_mode(
+            &parent_append,
+            &parent,
+            &[event("parent-1", "parent-1:5", 1, 1, "parent continues")],
+            &[],
+            &[],
+            Some(false),
+        )
+        .expect("append parent rollout");
 
     let detail = store
         .get_session_detail("parent-1", 0, 50)
@@ -567,4 +583,276 @@ fn parent_and_child_indexing_order_never_duplicates_subagent_links() {
         Some("parent-1:4")
     );
     assert_eq!(detail.subagents[0].status, SessionStatus::Completed);
+
+    // Replacing child rollout later must NOT delete parent-owned spawn link.
+    let child_replace = summary("child-1", "sessions/rollout-child.jsonl", 1);
+    let mut replace_state = state("file-child", 30, 1);
+    replace_state.relative_path = "sessions/rollout-child.jsonl".to_owned();
+    store
+        .upsert_file_batch_with_mode(
+            &replace_state,
+            &child_replace,
+            &[event("child-1", "child-1:1-v2", 0, 0, "reloaded child")],
+            &[],
+            &[],
+            Some(true),
+        )
+        .expect("replace child rollout");
+    let detail_after = store
+        .get_session_detail("parent-1", 0, 50)
+        .expect("get parent detail after child replace")
+        .expect("parent exists");
+    assert_eq!(detail_after.subagents.len(), 1);
+    assert_eq!(
+        detail_after.subagents[0].spawn_event_id.as_deref(),
+        Some("parent-1:4")
+    );
+
+    // Re-attach child-owned link, then replace parent rollout without spawn link -> retains child fallback link.
+    let mut child_restore_state = state("file-child", 55, 2);
+    child_restore_state.relative_path = "sessions/rollout-child.jsonl".to_owned();
+    store
+        .upsert_file_batch_with_mode(
+            &child_restore_state,
+            &child,
+            &[event("child-1", "child-1:2-v2", 1, 1, "restored child")],
+            &[child_link],
+            &[],
+            Some(false),
+        )
+        .expect("restore child link");
+    let mut parent_replace = summary("parent-1", "sessions/rollout-parent.jsonl", 1);
+    parent_replace.status = SessionStatus::Completed;
+    let mut parent_replace_state = state("file-parent", 25, 1);
+    parent_replace_state.relative_path = "sessions/rollout-parent.jsonl".to_owned();
+    store
+        .upsert_file_batch_with_mode(
+            &parent_replace_state,
+            &parent_replace,
+            &[event("parent-1", "parent-1:1-v2", 0, 0, "reloaded parent")],
+            &[],
+            &[],
+            Some(true),
+        )
+        .expect("replace parent rollout");
+    let detail_after_parent = store
+        .get_session_detail("parent-1", 0, 50)
+        .expect("get parent detail after parent replace")
+        .expect("parent exists");
+    assert_eq!(detail_after_parent.subagents.len(), 1);
+    assert_eq!(detail_after_parent.subagents[0].session_id, "child-1");
+}
+
+#[test]
+fn search_redacts_source_snippets_and_export_snapshot_preserves_raw() {
+    let temp = TempDir::new().expect("temp dir");
+    fs::create_dir_all(temp.path().join("sessions")).expect("sessions dir");
+    let rollout_path = temp.path().join("sessions/rollout-sec.jsonl");
+    let raw_line = format!(
+        r#"{{"type":"custom_future_event","timestamp":"2026-12-31T01:00:00Z","custom_payload":42,"note":"Bearer super_secret_token_99 {}{} /{}/alice/repo"}}"#,
+        "sk-", "live-secret987654321", "Users"
+    );
+    fs::write(&rollout_path, format!("{raw_line}\n")).expect("write rollout");
+
+    let mut store = IndexStore::open_in_memory("parser-test-v1").expect("open index");
+    let mut sec_event = event(
+        "sec-1",
+        "sec-1:1",
+        0,
+        0,
+        "custom_future_event Bearer [REDACTED]",
+    );
+    sec_event.compatibility = CompatibilityStatus::Unknown;
+    sec_event.raw = serde_json::from_str(&raw_line).expect("parse raw line");
+    let mut st = state("file-sec", raw_line.len() as u64 + 1, 1);
+    st.relative_path = "sessions/rollout-sec.jsonl".to_owned();
+    store
+        .upsert_file_batch(
+            &st,
+            &summary("sec-1", "sessions/rollout-sec.jsonl", 1),
+            &[sec_event],
+            &[],
+            &[("sec-1:1".to_owned(), "custom_future_event".to_owned())],
+        )
+        .expect("insert secret event");
+
+    let hits = store
+        .search_events("custom_future_event", Some("sec-1"), Some(temp.path()), 10)
+        .expect("search hits");
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].snippet.contains("super_secret_token_99"));
+    assert!(!hits[0]
+        .snippet
+        .contains(&format!("{}{}", "sk-", "live-secret")));
+    assert!(!hits[0].snippet.contains(&format!("/{}/alice", "Users")));
+
+    let export_page = store
+        .get_session_detail_for_export("sec-1")
+        .expect("export snapshot")
+        .expect("export session exists");
+    assert_eq!(export_page.events.len(), 1);
+    assert_eq!(export_page.events[0].raw["custom_payload"], json!(42));
+}
+
+#[test]
+fn search_redacts_malicious_metadata_fields() {
+    let mut store = IndexStore::open_in_memory("parser-test-v1").expect("open index");
+    let mut secret_event = event("session-bad-1", "evt-bad-1", 0, 0, "searchablekeyword");
+    let leaky_actor = format!("{}{} alice@example.org", "sk-", "meta9876543210");
+    let leaky_kind = format!("Bearer {} custom_kind", "tokensecret999");
+    let leaky_source = concat!(
+        "C:",
+        "\\Users\\",
+        "secretowner",
+        "\\sessions\\rollout.jsonl"
+    );
+    secret_event.actor = leaky_actor;
+    secret_event.kind = leaky_kind;
+
+    let mut bad_summary = summary("session-bad-1", leaky_source, 1);
+    bad_summary.source_file = leaky_source.to_owned();
+    let mut bad_state = state("file-bad", 50, 1);
+    bad_state.relative_path = leaky_source.to_owned();
+
+    store
+        .upsert_file_batch(
+            &bad_state,
+            &bad_summary,
+            &[secret_event],
+            &[],
+            &[("evt-bad-1".to_owned(), "searchablekeyword".to_owned())],
+        )
+        .expect("insert metadata secret");
+
+    let hits = store
+        .search_events("searchablekeyword", Some("session-bad-1"), None, 10)
+        .expect("search metadata");
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].actor.contains("meta9876543210"));
+    assert!(!hits[0].actor.contains("alice@example.org"));
+    assert!(!hits[0].kind.contains("tokensecret999"));
+    assert!(!hits[0].source.file.contains("secretowner"));
+}
+
+#[test]
+fn read_source_snippet_enforces_confinement_and_rejects_symlink_escape() {
+    let base = TempDir::new().expect("temp dir");
+    let home = base.path().join("codex-home");
+    let outside = base.path().join("outside");
+    fs::create_dir_all(home.join("sessions")).expect("home sessions");
+    fs::create_dir_all(&outside).expect("outside dir");
+    let outside_secret = outside.join("secret.jsonl");
+    fs::write(&outside_secret, "CONFIDENTIAL_OUTSIDE_TOKEN\n").expect("write outside");
+
+    assert!(!agent_core::index::is_confined_source_path(&home, &outside));
+    assert!(agent_core::index::is_confined_source_path(
+        &home,
+        &home.join("sessions/rollout.jsonl")
+    ));
+
+    let link_path = home.join("sessions/rollout-link.jsonl");
+    #[cfg(unix)]
+    let link_res = std::os::unix::fs::symlink(&outside_secret, &link_path);
+    #[cfg(windows)]
+    let link_res = std::os::windows::fs::symlink_file(&outside_secret, &link_path);
+
+    if link_res.is_ok() {
+        let mut store = IndexStore::open_in_memory("parser-test-v1").expect("store");
+        let ev = event("sym-1", "sym-1:1", 0, 0, "findme_symlink_safe");
+        let mut st = state("file-sym", 40, 1);
+        st.relative_path = "sessions/rollout-link.jsonl".to_owned();
+        store
+            .upsert_file_batch(
+                &st,
+                &summary("sym-1", "sessions/rollout-link.jsonl", 1),
+                &[ev],
+                &[],
+                &[("sym-1:1".to_owned(), "findme_symlink_safe".to_owned())],
+            )
+            .expect("insert symlink row");
+        let hits = store
+            .search_events("findme_symlink_safe", Some("sym-1"), Some(&home), 10)
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].snippet.contains("CONFIDENTIAL_OUTSIDE_TOKEN"));
+        assert_eq!(hits[0].snippet, "findme_symlink_safe");
+    }
+
+    let real_sub = home.join("sessions/real_sub");
+    fs::create_dir_all(&real_sub).expect("real sub");
+    let real_file = real_sub.join("rollout-real.jsonl");
+    fs::write(&real_file, "ok line\n").expect("write real");
+    let link_sub = home.join("sessions/link_sub");
+    #[cfg(unix)]
+    let dir_link_res = std::os::unix::fs::symlink(&real_sub, &link_sub);
+    #[cfg(windows)]
+    let dir_link_res = std::os::windows::fs::symlink_dir(&real_sub, &link_sub);
+    if dir_link_res.is_ok() {
+        let confined = agent_core::discovery::open_confined_regular_file(
+            &link_sub.join("rollout-real.jsonl"),
+            Some(&home),
+        );
+        assert!(
+            confined.is_err(),
+            "internal symlink directory segment inside CODEX_HOME must be rejected"
+        );
+    }
+
+    let ro_db = base.path().join("ro-index.sqlite");
+    {
+        let writer = IndexStore::open(&ro_db, "parser-test-v1").expect("writer open");
+        drop(writer);
+    }
+    let reader = IndexStore::open_read_only(&ro_db, "parser-test-v1").expect("read-only open");
+    assert_eq!(reader.all_session_summaries().expect("ro read").len(), 0);
+    assert!(IndexStore::open_read_only(&ro_db, "different-parser").is_err());
+}
+
+#[test]
+fn read_only_paged_snapshot_queries_remain_consistent_under_concurrent_wal_writer() {
+    let base = tempfile::tempdir().expect("dir");
+    let db_path = base.path().join("snapshot.sqlite");
+    let mut writer = IndexStore::open(&db_path, "parser-test-v1").expect("writer");
+    let ev1 = event("snap-1", "snap-1:1", 0, 0, "snapshot_needle_token");
+    writer
+        .upsert_file_batch(
+            &state("snap-file-1", 40, 1),
+            &summary("snap-1", "sessions/snap-1.jsonl", 1),
+            &[ev1],
+            &[],
+            &[("snap-1:1".to_owned(), "snapshot_needle_token".to_owned())],
+        )
+        .expect("insert snap-1");
+
+    let reader = IndexStore::open_read_only(&db_path, "parser-test-v1").expect("ro open");
+    // Writer commits a second session after reader opens; reader's transactional paged calls must stay consistent.
+    let ev2 = event("snap-2", "snap-2:1", 0, 0, "snapshot_needle_token");
+    writer
+        .upsert_file_batch(
+            &state("snap-file-2", 40, 1),
+            &summary("snap-2", "sessions/snap-2.jsonl", 1),
+            &[ev2],
+            &[],
+            &[("snap-2:1".to_owned(), "snapshot_needle_token".to_owned())],
+        )
+        .expect("insert snap-2");
+
+    let (sessions, session_total) = reader
+        .list_sessions_paged(None, None, 50, 0)
+        .expect("list_sessions_paged on read-only");
+    assert_eq!(session_total, 2);
+    assert_eq!(sessions.len() as u64, session_total);
+
+    let (hits, search_total) = reader
+        .search_events_paged("snapshot_needle_token", None, None, 50, 0)
+        .expect("search_events_paged on read-only");
+    assert_eq!(search_total, 2);
+    assert_eq!(hits.len() as u64, search_total);
+
+    let detail = reader
+        .get_session_detail("snap-1", 0, 50)
+        .expect("get_session_detail on read-only")
+        .expect("session exists");
+    assert_eq!(detail.total_events, 1);
+    assert_eq!(detail.events.len(), 1);
 }

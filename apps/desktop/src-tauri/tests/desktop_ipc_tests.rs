@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use agent_core::model::ExportFormat;
 use agent_desktop::backend::{
-    is_rect_within_workarea, validate_safe_url, window_min, DesktopBackend, WindowRect, WorkArea,
+    ensure_outside_codex_home, is_rect_within_workarea, validate_safe_url, window_min,
+    DesktopBackend, WindowRect, WorkArea,
 };
 use agent_desktop::resolve_data_dir_with;
 use tempfile::TempDir;
@@ -46,6 +47,9 @@ fn desktop_ipc_reads_and_pages_sanitized_archive() {
     let state = backend.app_state().expect("app state");
     assert_eq!(state.platform, std::env::consts::OS);
     assert!(state.diagnostics.index_db_ready);
+    assert!(state.diagnostics.source.root_found);
+    assert!(state.diagnostics.source.sessions_found);
+    assert!(state.diagnostics.source.rollout_files >= 1);
 
     let first = backend
         .list_sessions(None, None, Some(1), None)
@@ -105,12 +109,19 @@ fn export_requires_confirmation_and_stays_outside_codex_home() {
     assert!(backend
         .export_to_path(&session_id, ExportFormat::Json, &inside, true)
         .is_err());
+    // Exporting Markdown without first generating Markdown preview must fail ticket verification.
+    let outside_md = temp.path().join("exports").join("session.md");
+    assert!(backend
+        .export_to_path(&session_id, ExportFormat::Markdown, &outside_md, true)
+        .is_err());
     fs::create_dir_all(outside.parent().expect("outside export parent"))
         .expect("create export directory");
     backend
         .export_to_path(&session_id, ExportFormat::Json, &outside, true)
         .expect("atomic export");
     assert!(outside.is_file());
+    let exported = fs::read_to_string(&outside).expect("read exported json");
+    assert!(exported.contains("\"raw\": {"));
 }
 
 #[test]
@@ -196,13 +207,26 @@ fn new_opens_db_without_sync_and_reads_do_not_block_on_write_lock() {
         .expect("read succeeds immediately");
     assert_eq!(initial.total, 0);
 
-    // Even while background writer holds write_lock, UI reads must complete unblocked.
-    let _write_guard = backend.write_lock.lock().expect("acquire write lock");
+    // Even while background DbWriteActor is occupied, UI reads on ReadConnPool complete unblocked.
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let writer = std::sync::Arc::clone(&backend.writer);
+    let blocker = std::thread::spawn(move || {
+        writer
+            .run(move |_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                Ok(())
+            })
+            .expect("writer barrier completed");
+    });
+    entered_rx.recv().expect("writer thread entered job");
     let state = backend
         .app_state()
-        .expect("app state unblocked by write_lock");
+        .expect("app state unblocked while writer is busy");
     assert!(state.diagnostics.index_db_ready);
-    drop(_write_guard);
+    release_tx.send(()).expect("release writer");
+    blocker.join().expect("join blocker");
 
     backend.sync_once().expect("explicit sync populates db");
     drop(backend);
@@ -213,6 +237,34 @@ fn new_opens_db_without_sync_and_reads_do_not_block_on_write_lock() {
         .list_sessions(None, None, Some(20), None)
         .expect("read existing index");
     assert_eq!(after.total, 1);
+}
+
+#[test]
+fn export_rejects_codex_home_switch_and_clears_tickets() {
+    let (temp, codex_home_a) = fixture_home();
+    let codex_home_b = temp.path().join("codex-home-b");
+    std::fs::create_dir_all(codex_home_b.join("sessions")).expect("home b");
+    let db = temp.path().join("app-data").join("index.sqlite");
+    let backend = DesktopBackend::new(Some(codex_home_a), db).expect("backend");
+    backend.sync_once().expect("sync home a");
+
+    let sessions = backend
+        .list_sessions(None, None, Some(10), None)
+        .expect("list")
+        .sessions;
+    let sid = &sessions[0].id;
+    let _preview = backend
+        .preview_export_for(sid, ExportFormat::Markdown)
+        .expect("preview on home a");
+
+    backend.set_codex_home(codex_home_b).expect("switch home");
+    let stale = backend.export_to_path(
+        sid,
+        ExportFormat::Markdown,
+        &temp.path().join("out.md"),
+        true,
+    );
+    assert!(stale.is_err());
 }
 
 #[test]
@@ -245,4 +297,75 @@ fn resolve_data_dir_respects_override_and_env_fallbacks() {
         }),
         PathBuf::from("E:/roaming/io.github.bydxy.agent-session-viewer")
     );
+}
+
+#[test]
+fn database_and_data_dir_cannot_reside_inside_codex_home() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let codex_home = temp.path().join("codex-home");
+    fs::create_dir_all(codex_home.join("sessions")).expect("sessions");
+
+    let inside_db = codex_home.join("nested").join("index.sqlite");
+    assert!(ensure_outside_codex_home(&inside_db, &codex_home).is_err());
+    assert!(DesktopBackend::new(Some(codex_home.clone()), inside_db.clone()).is_err());
+    assert!(!inside_db.exists());
+    assert!(!codex_home.join("nested").exists());
+
+    let sibling_db = temp.path().join("app-data").join("index.sqlite");
+    let backend =
+        DesktopBackend::new(Some(codex_home.clone()), sibling_db).expect("sibling db succeeds");
+    assert!(backend.set_codex_home(temp.path().to_path_buf()).is_err());
+}
+
+#[test]
+fn desktop_ipc_redacts_list_enforces_event_session_and_pages_search_past_200() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let codex_home = temp.path().join("codex-home");
+    fs::create_dir_all(codex_home.join("sessions/2026/05/01")).expect("sessions");
+
+    let secret = format!("{}Desk001", concat!("sk-", "live"));
+    let mut lines = format!(
+        "{{\"type\":\"session_meta\",\"timestamp\":\"2026-05-01T09:00:00Z\",\"payload\":{{\"id\":\"sess-desk-1\",\"cwd\":\"/tmp\",\"title\":\"User dev@example.com {secret}\"}}}}\n"
+    );
+    for idx in 0..205_usize {
+        lines.push_str(&format!(
+            "{{\"type\":\"response_item\",\"timestamp\":\"2026-05-01T09:00:01Z\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"needle_term_{idx}\"}}]}}}}\n"
+        ));
+    }
+    fs::write(
+        codex_home.join("sessions/2026/05/01/rollout-desk.jsonl"),
+        lines.as_bytes(),
+    )
+    .expect("write rollout");
+
+    let db = temp.path().join("app-data").join("index.sqlite");
+    let backend = DesktopBackend::new(Some(codex_home), db).expect("backend");
+    backend.sync_once().expect("sync");
+
+    let listed = backend
+        .list_sessions(None, None, Some(10), None)
+        .expect("list");
+    assert_eq!(listed.sessions.len(), 1);
+    assert!(!listed.sessions[0].title.contains("dev@example.com"));
+    assert!(!listed.sessions[0].title.contains(&secret));
+
+    let detail = backend
+        .session_detail("sess-desk-1", Some(0), Some(10))
+        .expect("detail");
+    let event_id = &detail.events[0].id;
+    assert!(backend.event_raw("sess-wrong", event_id).is_err());
+
+    let page_one = backend
+        .search_sessions("needle_term", Some(50), None)
+        .expect("search page 1");
+    assert_eq!(page_one.total, 205);
+    assert_eq!(page_one.hits.len(), 50);
+    assert_eq!(page_one.next_cursor.as_deref(), Some("50"));
+
+    let tail = backend
+        .search_sessions("needle_term", Some(50), Some("200".to_owned()))
+        .expect("search tail");
+    assert_eq!(tail.total, 205);
+    assert_eq!(tail.hits.len(), 5);
+    assert!(tail.next_cursor.is_none());
 }

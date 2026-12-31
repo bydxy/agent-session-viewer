@@ -1,16 +1,20 @@
 //! Explicit, previewed JSON and Markdown export for redacted session data.
 
-use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
 
+use crate::discovery::ensure_outside_codex_home;
 use crate::error::CoreError;
 use crate::model::{EventStatus, ExportFormat, ExportPreview, SessionDetailPage, SubagentLink};
 use crate::redact::Redactor;
 
 const EXPORT_WARNING: &str =
     "Export has been automatically redacted; review manually before sharing.";
+static TEMP_EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Build a redacted export preview. The returned content is intended to be
 /// shown to the user and explicitly confirmed before writing to disk.
@@ -32,7 +36,7 @@ pub fn preview_export(
 
     let mut subagents = Vec::with_capacity(page.subagents.len());
     for subagent in &page.subagents {
-        let (redacted, count) = redact_subagent(subagent, redactor);
+        let (redacted, count) = redactor.redact_subagent_link(subagent);
         redacted_count += count;
         subagents.push(redacted);
     }
@@ -75,70 +79,65 @@ pub fn write_export_file(
     preview: &ExportPreview,
     codex_home: Option<&Path>,
 ) -> Result<(), CoreError> {
-    let target = normalized_path(target_path)?;
     if let Some(home) = codex_home {
-        let home = normalized_path(home)?;
-        if is_within(&home, &target) {
-            return Err(CoreError::invalid_argument(
-                "export target must be outside codex_home",
-            ));
-        }
+        ensure_outside_codex_home(target_path, home)?;
     }
 
-    let parent = target
+    let parent = target_path
         .parent()
         .ok_or_else(|| CoreError::invalid_argument("export target must have a parent directory"))?;
-    let name = target
+    let name = target_path
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or_else(|| CoreError::invalid_argument("export target must have a valid file name"))?;
-    let temp_path = parent.join(format!(".{name}.{}.tmp", std::process::id()));
-    if let Err(error) = fs::write(&temp_path, preview.content.as_bytes()) {
+
+    let mut temp_path = None;
+    let mut temp_file = None;
+    for _ in 0..32 {
+        let seq = TEMP_EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temp_path = Some(candidate);
+                temp_file = Some(file);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(CoreError::io("create temporary export", &candidate, error)),
+        }
+    }
+    let temp_path = temp_path.ok_or_else(|| {
+        CoreError::io(
+            "create temporary export",
+            target_path,
+            std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+        )
+    })?;
+    let mut file = temp_file.ok_or_else(|| {
+        CoreError::io(
+            "open temporary export",
+            &temp_path,
+            std::io::Error::other("missing temporary export handle"),
+        )
+    })?;
+    if let Err(error) = file
+        .write_all(preview.content.as_bytes())
+        .and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(&temp_path);
         return Err(CoreError::io("write temporary export", &temp_path, error));
     }
-    if let Err(error) = fs::rename(&temp_path, &target) {
+    drop(file);
+    if let Err(error) = fs::rename(&temp_path, target_path) {
         let _ = fs::remove_file(&temp_path);
-        return Err(CoreError::io("finalize export", &target, error));
+        return Err(CoreError::io("finalize export", target_path, error));
     }
     Ok(())
-}
-
-fn redact_subagent(subagent: &SubagentLink, redactor: &Redactor) -> (SubagentLink, u64) {
-    let (session_id, mut count) = redactor.redact_envelope_id(&subagent.session_id);
-    let (parent_session_id, added) = redactor.redact_envelope_id(&subagent.parent_session_id);
-    count += added;
-    let (spawn_event_id, added) = subagent
-        .spawn_event_id
-        .as_deref()
-        .map(|item| {
-            let (redacted, c) = redactor.redact_envelope_id(item);
-            (Some(redacted), c)
-        })
-        .unwrap_or((None, 0));
-    count += added;
-    let (title, added) = redact_optional(&subagent.title, redactor);
-    count += added;
-
-    (
-        SubagentLink {
-            session_id,
-            parent_session_id,
-            spawn_event_id,
-            title,
-            status: subagent.status,
-        },
-        count,
-    )
-}
-
-fn redact_optional(value: &Option<String>, redactor: &Redactor) -> (Option<String>, u64) {
-    value
-        .as_deref()
-        .map(|item| {
-            let (redacted, count) = redactor.redact_str(item);
-            (Some(redacted), count)
-        })
-        .unwrap_or_else(|| (None, 0))
 }
 
 fn render_markdown(
@@ -264,59 +263,4 @@ fn push_table_row_values(output: &mut String, values: &[&str]) {
 
 fn escape_table(value: &str) -> String {
     value.replace('|', "\\|").replace('\n', "<br>")
-}
-
-fn normalized_path(path: &Path) -> Result<PathBuf, CoreError> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|_| CoreError::invalid_argument("cannot determine current directory"))?
-            .join(path)
-    };
-    if absolute.exists() {
-        return fs::canonicalize(&absolute)
-            .map_err(|error| CoreError::io("canonicalize", &absolute, error));
-    }
-    if let Some(parent) = absolute.parent() {
-        if parent.exists() {
-            let canonical_parent = fs::canonicalize(parent)
-                .map_err(|error| CoreError::io("canonicalize", parent, error))?;
-            if let Some(name) = absolute.file_name() {
-                return Ok(canonical_parent.join(name));
-            }
-        }
-    }
-    Ok(clean_path(&absolute))
-}
-
-fn clean_path(path: &Path) -> PathBuf {
-    let mut result = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                result.pop();
-            }
-            other => result.push(other.as_os_str()),
-        }
-    }
-    result
-}
-
-fn is_within(base: &Path, target: &Path) -> bool {
-    let base = comparison_key(base);
-    let target = comparison_key(target);
-    target == base || target.starts_with(&(base + "/"))
-}
-
-fn comparison_key(path: &Path) -> String {
-    let mut value = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    while value.ends_with('/') && value.len() > 1 {
-        value.pop();
-    }
-    value
 }

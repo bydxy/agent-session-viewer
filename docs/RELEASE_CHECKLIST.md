@@ -1,30 +1,19 @@
-# 正式发布验收清单（Release Checklist & Definition of Done）
+# 正式发布验收清单
 
-本清单与最终交付标准（DoD）一一对应。**每一项必须基于真实运行产物与实际执行日志勾选，严禁跳过或虚构。**
+本清单只记录本工作区当前可复核的结果。未在本轮执行或尚未完成签字的发布步骤保持未完成。
 
----
+## 当前已验证（Windows 本机最终代码实测）
 
-## 1. 功能与数据完整性（DoD）
+- [x] Rust 格式化（`cargo fmt --check`）、Clippy（`cargo clippy --workspace --all-targets -- -D warnings`）与工作区全套测试（Debug 与 Release 均 **94/94**：`agent-core` 77、`agent-desktop` 10、`agent-cli` 7）通过。
+- [x] 前端严格类型检查（`npm run typecheck`）、ESLint（`npm run lint`）、Vitest（**14 文件 / 51 测试**）与 Vite 生产构建通过（主 JS `391.17 kB` + 按需视图分包 / 主 CSS `64.16 kB`）。
+- [x] `npm run check`、`node tests/rust/verify-contracts.mjs` 与 `git diff --check` 通过；仓库内已清除一切真实宿主机 Codex 元数据与明文会话标识。
+- [x] Playwright E2E（**5/5**，含 `1280×820` / `760×540` / `720×520` 浅深色与 EN/`zh-CN` 视觉截图、`truncatedTabs === []` 零截断校验及 10k 基线 TTI `248 ms` / FTS `17.9 ms` / `157.9 fps`）通过。
+- [x] `--release` 基准测试（`10k`/`100k` CLI 峰值 `32.79`/`44.11 MB` RSS）与 `811` 文件 / `1.914 GB` 隔离模拟压测（原生窗口 `205 ms` 秒开、退出 `236 ms`、核心中止 `4.78 ms`、源 SHA-256 `5/5` 零改）通过。
+- [x] Windows Release `npx tauri build`（NSIS `3.69 MiB` / MSI `5.34 MiB`）与静默安装、实机启动（`1942×1286`，宿主 RSS `33.43 MB`，`8/8` 源 SHA-256 零改）、静默卸载及注册表清理验证通过。
+- [x] 功能矩阵 `F001-F100`、创新矩阵 `I001-I050` 与组件矩阵 `C001-C100`（含 5 个二维视图与交互画廊 `C043, C059-C100` 实际渲染）均已核对登记证据。
 
-- [x] `T-201` ~ `T-210`：Rust 核心引擎（本地探测、JSONL/Zstd 解析、增量读取、异步总线、SQLite+FTS5、异常恢复、CLI）全部完成并接入真实数据
-- [x] `T-301` ~ `T-307`：Tauri 2 桌面应用与 React 前端全部业务页面完成并接入真实后端（对话、时间线、工具链、命令结果、文件变更 Diff、错误重试、Raw 事件、子智能体树与关系图、实时监控与 Follow Tail、统计分析、全局/会话检索、脱敏导出、主题与设置、可选 3D）
-- [x] 全界面零空按钮、零假数据、零占位伪造状态（未知指标清晰标注未知）
+## 仍待完成的发布门槛
 
-## 2. 质量、安全与 UI/UX 验收
-
-- [x] Rust 门禁：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿
-- [x] 前端门禁：`npx tsc --noEmit`、`npm run lint`、`npm test`（Vitest）全绿
-- [x] Playwright E2E 与多主题（Light/Dark）/ 多窗口尺寸（`1280×820`、`720×520`、`760×540`）视觉回归全绿
-- [x] 实机启动桌面应用逐页人工/截图 UI 走查完成并修复所有发现问题
-- [x] 性能实测达标：完成 10k / 100k 事件及 `811` 文件 / `1.914 GB` 大容量归档压测，桌面冷启动（`167 ms`）、10k 滚动（`139.6 fps` / 290 ms TTI）、并发建库读延迟（`0.63–78.85 ms`）与 100k RSS（`20.88–44.38 MB`）实测归档于 [PERFORMANCE.md](./PERFORMANCE.md)
-- [x] 安全与隐私检查：`CODEX_HOME` 只读文件防写测试通过、工具入参藏匿密钥脱敏测试通过、零真实会话/密钥/绝对路径残留、`npm run check` & `git diff --check` 通过
-
-## 3. 清理、打包与正式发布
-
-- [x] 清理无用代码、临时调试残留与冗余依赖
-- [x] 完善中英文 `README.md` / `README.zh-CN.md`、安装使用指南与 `CHANGELOG.md`
-- [x] 配置完整 GitHub Actions CI/CD 与 Release 自动化流水线
-- [x] Windows `npx tauri build` Release 构建成功，生成 `0.1.1` 可执行文件（`agent-desktop.exe`）与 Windows 安装包（NSIS + MSI）
-- [x] Windows 实机安装、冷启动、加载脱敏目录与 `1.914 GB` 模拟目录、双语切换、导出与卸载完整验证通过
-- [x] macOS / Linux 构建与兼容声明严格依据实际验证状态填写（未在本机实测平台不越界宣称已验证）
-- [x] GitHub Releases 正式发布并核验资产下载可用性（`v0.1.0` 已验证；`v0.1.1` 待随本次提交推送打标发布并核验）
+- [ ] 提交 `main` 前通过 OpenAI Codex（`gpt-6.3-astra`）第 8 轮交叉审查签字（`APPROVED`）。
+- [ ] 提交并推送 `main` 后通过 GitHub Actions 远程双平台 CI（Ubuntu + Windows）。
+- [ ] 推送 `v0.1.2` Tag 触发远程 Release 构建并核验 GitHub Release 产物与 SHA-256 可下载性；macOS/Linux 本地打包待在对应宿主机补充验证。

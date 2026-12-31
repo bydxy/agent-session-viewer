@@ -12,7 +12,7 @@
   </p>
   <p>
     <a href="https://github.com/bydxy/agent-session-viewer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/bydxy/agent-session-viewer?style=flat-square&color=1f2937" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/release-v0.1.1-1f6feb?style=flat-square" alt="v0.1.1" />
+    <img src="https://img.shields.io/badge/release-v0.1.2-1f6feb?style=flat-square" alt="v0.1.2" />
     <img src="https://img.shields.io/badge/scope-仅支持%20Codex-0f766e?style=flat-square" alt="Codex" />
     <img src="https://img.shields.io/badge/desktop-Windows%20Tauri%202-334155?style=flat-square" alt="Windows Tauri 2" />
   </p>
@@ -28,14 +28,14 @@
 **agent会话展示**（Agent Session Viewer）将本机已落盘的 **Codex** 会话日志（`CODEX_HOME` / `~/.codex`）索引为可检索、可回放、可审计的工程时间线。项目基于 Rust、Tauri 2、SQLite FTS5、React、TypeScript 与 TanStack Virtual 构建，支持在不改动任何源文件的前提下查看提示词、工具调用、命令输出、错误重试、子智能体调用链与 Token 统计。
 
 > [!NOTE]
-> 本项目为独立社区开源项目，与 OpenAI 无关。Windows 桌面端（`.exe`、NSIS/MSI 安装包）、`agent` CLI 与本地只读 Web 模式已完成沙箱实测；macOS 与 Linux 安装包尚未在对应宿主机上实测。
+> 本项目为独立社区开源项目，与 OpenAI 无关。当前 `v0.1.2` 已在 Windows 本机 Round 7 最终源码上实际通过 Rust 格式化/Clippy 与全套 Debug + `--release` 工作区测试（**94/94**：`agent-core` 77、`agent-desktop` 10、`agent-cli` 7）、前端类型检查/Lint/Vitest（**51/51**，`14` 个文件）、Vite 生产构建（主包 `391.17 kB` + 懒加载视图分包）、仓库守卫、契约校验，并在当前应用源码上验证通过 Playwright E2E（**5/5**）、Windows Tauri 2 Release 打包（NSIS `3.69 MiB` / MSI `5.34 MiB`）、NSIS 静默安装/实机窗口/卸载清洗、CLI `10k`/`100k` 压测及 `811` 文件 / `1.914 GB` 隔离模拟压测（全程验证源文件 `SHA-256` 零修改）。打标发布 `v0.1.2` 前待完成 Codex 第 8 轮审查签字（`APPROVED`）与云端 CI/Release 流水线；非 Windows 平台构建尚未在本机覆验。
 
 ## 核心能力
 
-- **绝对只读源数据**：永不写入、修改、截断或删除 `CODEX_HOME` 下的原始日志，也永不重放历史命令；界面展示、快捷复制与文件导出均通过 `redact` 脱敏引擎，文件导出前强制要求确认脱敏预览并禁止写入 `CODEX_HOME`。
-- **流式分块解析核心（`agent-core`）**：支持 `.jsonl` 与 `.jsonl.zst`（Zstandard）按 `1,000` 条分块流式解析、基于字节偏移的毫秒级增量追尾、以及可随时重建的 WAL SQLite + `events_fts`（`content=''`, `detail='none'`），10 万事件建库峰值内存稳定在 **约 21 MB RSS**。
-- **2D 优先工作台与按需 3D 层**：原生无边框浅/深色桌面界面（适配 `1280×820` 至 `720×520` 与 Windows HiDPI），内置 **English / 简体中文** 实时切换（默认英文）；虚拟时间线承载万级事件仅挂载 `14–23` 个 DOM 节点；内置 `Ctrl+K` 全局全文检索、多智能体调用关系图、SQL 聚合统计面板，以及独立分包懒加载的可选 3D 视图（无 WebGL 自动回退 2D）。
-- **非阻塞后台流式索引**：启动时仅毫秒级打开 WAL SQLite（`811` 文件 / `1.914 GB` 隔离压测窗口 `167 ms` 秒开），按最新会话倒序流式入库并实时增量渲染，建库全程不阻塞 UI 交互。
+- **绝对只读源数据**：永不写入、修改、截断或删除 `CODEX_HOME` 下的原始日志，也永不重放历史命令；界面展示、发现警告、错误诊断、搜索片段与文件导出均通过 `redact` 脱敏及符号链接隔离守卫，文件导出前强制要求确认脱敏预览并禁止写入 `CODEX_HOME`。
+- **流式分块解析核心（`agent-core`）**：支持 `.jsonl` 与 `.jsonl.zst`（Zstandard，写入 SQLite 前先以 `O(1)` 内存流式校验完整压缩帧链路）按 `1,000` 条分块流式解析、基于线性增量全前缀 `PrefixDigest` 与字节偏移的增量追尾、以及可随时重建的 WAL SQLite + `events_fts`（`content=''`, `detail='none'`），Windows Release 下 10 万事件建库峰值内存稳定在 **约 44 MB RSS**。
+- **纯二维工作台**：原生无边框浅/深色桌面界面，内置 **English / 简体中文** 实时切换；虚拟时间线、`Ctrl+K` 事务快照分页全文检索、多智能体调用关系图、SQL 聚合统计面板、无键名碰撞的脱敏工作目录项目树，以及具备双编码可访问状态的二维执行图谱（流程/泳道/瀑布/文件变更/活跃度）与覆盖 `C001-C100` 的交互组件画廊。
+- **非阻塞后台流式索引**：基于独立写线程 `DbWriteActor`、WAL 事务化 `ReadConnPool` 及兼容全运行时（含 `CurrentThread`）同步退出的 OS 中继线程，启动秒开并按最新会话倒序流式入库，建库全程不阻塞 UI 交互（`1.914 GB` 隔离压测原生窗口 `205 ms` 秒开、首批会话 `115.81–121.53 ms` 可见）。
 - **面向格式演进的容错**：单行 JSONL 损坏会发出可恢复的 `parse_error` 事件而不中断读取；未知顶层记录类型或扩展字段完整保留于 `raw` 与 `extensions` 中降级查看。
 
 ## 技术架构
@@ -52,19 +52,20 @@ flowchart LR
     E --> F
 ```
 
-## 实测性能（Windows `--release`）
+## 实测性能指标（`v0.1.2` Windows `--release`）
 
-以下数据来自本机隔离临时目录中的 `--release` 基准测试与 Playwright 实测（见 `tests/rust/benchmark.py` 与 `tests/e2e/perf-10k.spec.ts`）：
+以下数据基于本轮 `v0.1.2` 隔离合成夹具在 Windows 宿主实测（源目录 `SHA-256` 零修改）：
 
 | 测试场景 | 指标 | 实测结果 |
 | --- | --- | --- |
-| 10,000 事件（`1.79 MB` JSONL） | 全量扫描 / 重建索引 / 峰值 RSS | `2058.75 ms` / `1103.84 ms` / `20.11 MB` |
-| 50,000 事件（`8.97 MB` JSONL） | 全量扫描 / SQL 统计 / 峰值 RSS | `4971.95 ms` / `124.38 ms` / `20.73 MB` |
-| 100,000 事件（`17.94 MB` JSONL） | 全量扫描 / FTS5 搜索 / 峰值 RSS | `9590.78 ms` / `80.58 ms` / `20.88 MB` |
-| 前端 10k 工作台 | 冷启动 TTI / 检索 RTT / 虚拟滚动帧率 | `290 ms` / `20.8 ms` / `139.6 fps` |
-| 桌面端大容量归档（`811` 文件 / `1.914 GB`） | 原生窗口秒开 / 首批会话可见 / 中途退出 | `167 ms` / `125.66–129.46 ms` / `108 ms` |
+| 10,000 事件（`1.79 MB` JSONL） | 全量扫描 / 重建索引 / 峰值 RSS | `550.75 ms` / `547.59 ms` / `32.79 MB` |
+| 100,000 事件（`17.94 MB` JSONL） | 全量扫描 / FTS5 搜索 / 峰值 RSS | `7422.28 ms` / `143.11 ms` / `44.11 MB` |
+| 前端 10k 工作台 | 冷启动 TTI / 检索 RTT / 虚拟滚动帧率 | `248 ms` / `17.9 ms` / `157.9 fps` |
+| 桌面端大容量归档（`811` 文件 / `1.914 GB`） | 原生窗口秒开 / 首批会话可见 / 中途退出 | `205 ms` / `115.81–121.53 ms` / 桌面 `236 ms`（核心 `4.78 ms`） |
 
-完整优化前/后对比、架构原理与产物体积预算见 [docs/PERFORMANCE.md](./docs/PERFORMANCE.md)。
+所有基准夹具与索引库均严格隔离在 `CODEX_HOME` 之外。非 Windows 构建尚未在本机覆验。
+
+完整方法与历史优化记录见 [docs/PERFORMANCE.md](./docs/PERFORMANCE.md)。当前验收台账见 [FEATURE_MATRIX.md](./docs/FEATURE_MATRIX.md)、[INNOVATION_MATRIX.md](./docs/INNOVATION_MATRIX.md)、[COMPONENT_MATRIX.md](./docs/COMPONENT_MATRIX.md) 与 [DATA_DIAGNOSTICS.md](./docs/DATA_DIAGNOSTICS.md)。标记为 `Planned` 的条目仍未完成。
 
 ## 快速开始
 

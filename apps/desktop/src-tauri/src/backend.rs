@@ -1,31 +1,36 @@
 //! Desktop host state and IPC implementations.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    Arc, Mutex,
 };
 
-use agent_core::discovery::{resolve_codex_home, DiscoveryEnv};
+use agent_core::discovery::{
+    discover_sources, ensure_outside_codex_home as core_ensure_outside_codex_home,
+    resolve_codex_home, CodexHomeOrigin, DiscoveryEnv, SourceArtifactKind,
+};
 use agent_core::error::CoreError;
 use agent_core::export::{preview_export as build_export_preview, write_export_file};
 use agent_core::index::IndexStore;
 use agent_core::model::{
     AppDiagnostics, ArchiveUpdateBatch, ExportFormat, ExportPreview, SearchHit, SessionDetailPage,
-    SessionStatus, SessionSummary, StatsOverview, SubagentLink,
+    SessionStatus, SessionSummary, SourceDiagnostics, StatsOverview,
 };
 use agent_core::parser::CODEX_PARSER_VERSION;
-use agent_core::redact::Redactor;
-use agent_core::watcher::{sync_codex_home_once, ArchiveWatcher, WatcherConfig};
+use agent_core::redact::{sha256_hex, Redactor};
+use agent_core::watcher::{sync_codex_home_once, ArchiveWatcher, DbWriteActor, WatcherConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 const ARCHIVE_UPDATED: &str = "archive://updated";
-const PREVIEW_STRING_LIMIT: usize = 16_384;
+const PREVIEW_STRING_LIMIT: usize = 131_072;
+const MAX_POOLED_READ_CONNS: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,56 +76,172 @@ pub struct WorkArea {
     pub height: u32,
 }
 
+/// Active watcher handle paired with its dedicated OS relay thread.
+pub struct ActiveWatcher {
+    watcher: ArchiveWatcher,
+    relay: std::thread::JoinHandle<()>,
+}
+
+struct ReadConnPool {
+    db_path: PathBuf,
+    idle: Mutex<Vec<IndexStore>>,
+}
+
+impl ReadConnPool {
+    fn new(db_path: PathBuf, initial: IndexStore) -> Self {
+        Self {
+            db_path,
+            idle: Mutex::new(vec![initial]),
+        }
+    }
+
+    fn acquire(&self) -> Result<PooledStore<'_>, String> {
+        let cached = self
+            .idle
+            .lock()
+            .map_err(|_| "index read pool lock poisoned".to_owned())?
+            .pop();
+        let store = match cached {
+            Some(existing) => existing,
+            None => IndexStore::open_read_only(&self.db_path, CODEX_PARSER_VERSION)
+                .map_err(core_error)?,
+        };
+        Ok(PooledStore {
+            pool: self,
+            store: Some(store),
+        })
+    }
+
+    fn release(&self, store: IndexStore) {
+        if let Ok(mut idle) = self.idle.lock() {
+            if idle.len() < MAX_POOLED_READ_CONNS {
+                idle.push(store);
+            }
+        }
+    }
+}
+
+struct PooledStore<'a> {
+    pool: &'a ReadConnPool,
+    store: Option<IndexStore>,
+}
+
+impl PooledStore<'_> {
+    fn get(&self) -> Result<&IndexStore, String> {
+        self.store
+            .as_ref()
+            .ok_or_else(|| "pooled store is unavailable".to_owned())
+    }
+
+    fn get_mut(&mut self) -> Result<&mut IndexStore, String> {
+        self.store
+            .as_mut()
+            .ok_or_else(|| "pooled store is unavailable".to_owned())
+    }
+}
+
+impl Drop for PooledStore<'_> {
+    fn drop(&mut self) {
+        if let Some(store) = self.store.take() {
+            self.pool.release(store);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PreviewTicket {
+    digest: String,
+    home_epoch: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CachedDiagnostics {
+    epoch: u64,
+    home: Option<PathBuf>,
+    diagnostics: SourceDiagnostics,
+}
+
+struct ActiveExportGuard<'a>(&'a AtomicUsize);
+
+impl Drop for ActiveExportGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Pure host state. The Codex source path is never used as an index path.
 pub struct DesktopBackend {
     pub codex_home: Option<PathBuf>,
     pub db_path: PathBuf,
-    pub store: Arc<Mutex<IndexStore>>,
-    pub write_lock: Arc<Mutex<()>>,
-    pub watcher: Arc<Mutex<Option<ArchiveWatcher>>>,
+    read_pool: ReadConnPool,
+    pub writer: Arc<DbWriteActor>,
+    pub lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
+    pub watcher: Arc<Mutex<Option<ActiveWatcher>>>,
+    watcher_generation: Arc<AtomicU64>,
+    shutting_down: Arc<AtomicBool>,
     pub indexing_in_progress: Arc<AtomicBool>,
-    codex_home_state: Arc<Mutex<Option<PathBuf>>>,
+    codex_home_state: Arc<Mutex<(u64, Option<PathBuf>)>>,
+    home_epoch: Arc<AtomicU64>,
+    active_exports: Arc<AtomicUsize>,
     last_error: Arc<Mutex<Option<String>>>,
+    cached_source_diagnostics: Arc<Mutex<Option<CachedDiagnostics>>>,
+    previewed_exports: Arc<Mutex<HashMap<(String, String), PreviewTicket>>>,
 }
 
 impl DesktopBackend {
     pub fn new(codex_home: Option<PathBuf>, db_path: PathBuf) -> Result<Self, String> {
+        if let Some(home) = codex_home.as_deref() {
+            ensure_outside_codex_home(&db_path, home)?;
+        }
         if let Some(parent) = db_path.parent() {
             fs::create_dir_all(parent).map_err(|error| {
                 CoreError::io("create index directory", parent, error).to_string()
             })?;
         }
-        let store = IndexStore::open(&db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
+        let writer = DbWriteActor::open(db_path.clone(), CODEX_PARSER_VERSION.to_owned())
+            .map_err(core_error)?;
+        let initial_reader =
+            IndexStore::open_read_only(&db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
         Ok(Self {
             codex_home: codex_home.clone(),
+            read_pool: ReadConnPool::new(db_path.clone(), initial_reader),
             db_path,
-            store: Arc::new(Mutex::new(store)),
-            write_lock: Arc::new(Mutex::new(())),
+            writer: Arc::new(writer),
+            lifecycle_lock: Arc::new(tokio::sync::Mutex::new(())),
             watcher: Arc::new(Mutex::new(None)),
+            watcher_generation: Arc::new(AtomicU64::new(0)),
+            shutting_down: Arc::new(AtomicBool::new(false)),
             indexing_in_progress: Arc::new(AtomicBool::new(false)),
-            codex_home_state: Arc::new(Mutex::new(codex_home)),
+            codex_home_state: Arc::new(Mutex::new((0, codex_home))),
+            home_epoch: Arc::new(AtomicU64::new(0)),
+            active_exports: Arc::new(AtomicUsize::new(0)),
             last_error: Arc::new(Mutex::new(None)),
+            cached_source_diagnostics: Arc::new(Mutex::new(None)),
+            previewed_exports: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
     pub fn current_codex_home(&self) -> Option<PathBuf> {
+        self.codex_home_snapshot().1
+    }
+
+    fn codex_home_snapshot(&self) -> (u64, Option<PathBuf>) {
         self.codex_home_state
             .lock()
-            .ok()
-            .and_then(|home| home.clone())
+            .map(|state| (state.0, state.1.clone()))
+            .unwrap_or_else(|_| (self.home_epoch.load(Ordering::Acquire), None))
     }
 
     pub fn sync_once(&self) -> Result<ArchiveUpdateBatch, String> {
         let home = self
             .current_codex_home()
             .ok_or_else(|| "codex_home is not configured".to_owned())?;
+        self.invalidate_source_diagnostics();
         self.indexing_in_progress.store(true, Ordering::Release);
-        let result = {
-            let _guard = self.write_lock()?;
-            let mut writer =
-                IndexStore::open(&self.db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
-            sync_codex_home_once(&home, &mut writer).map_err(core_error)
-        };
+        let result = self
+            .writer
+            .run(move |writer| sync_codex_home_once(&home, writer))
+            .map_err(core_error);
         self.indexing_in_progress.store(false, Ordering::Release);
         if let Err(error) = &result {
             self.set_last_error(error.clone());
@@ -129,24 +250,19 @@ impl DesktopBackend {
     }
 
     pub fn rebuild_index_sync(&self) -> Result<ArchiveUpdateBatch, String> {
+        self.invalidate_source_diagnostics();
         self.indexing_in_progress.store(true, Ordering::Release);
         let home = self.current_codex_home();
-        let result = {
-            let _guard = self.write_lock()?;
-            let mut writer =
-                IndexStore::open(&self.db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
-            writer.rebuild_reset().map_err(core_error)?;
-            match home {
-                Some(home) => sync_codex_home_once(&home, &mut writer).map_err(core_error),
-                None => Ok(ArchiveUpdateBatch {
-                    added_sessions: 0,
-                    updated_session_ids: Vec::new(),
-                    new_events: 0,
-                    parse_errors: 0,
-                    indexing_in_progress: false,
-                }),
-            }
-        };
+        let result = self
+            .writer
+            .run(move |writer| {
+                writer.rebuild_reset()?;
+                match home {
+                    Some(home) => sync_codex_home_once(&home, writer),
+                    None => Ok(idle_archive_batch()),
+                }
+            })
+            .map_err(core_error);
         self.indexing_in_progress.store(false, Ordering::Release);
         if let Err(error) = &result {
             self.set_last_error(error.clone());
@@ -155,12 +271,15 @@ impl DesktopBackend {
     }
 
     pub fn app_state(&self) -> Result<AppStateDto, String> {
-        let home = self.current_codex_home();
+        let (epoch, home) = self.codex_home_snapshot();
         let display = home.as_deref().map(agent_core::error::safe_path_display);
-        let diagnostics = self
-            .store_lock()?
+        let mut diagnostics = self
+            .read_pool
+            .acquire()?
+            .get()?
             .diagnostics(display.clone(), self.last_error_value())
             .map_err(core_error)?;
+        diagnostics.source = self.cached_or_refresh_source_diagnostics(epoch, home.as_deref());
         Ok(AppStateDto {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             platform: std::env::consts::OS.to_owned(),
@@ -168,6 +287,100 @@ impl DesktopBackend {
             diagnostics,
             indexing_in_progress: self.indexing_in_progress.load(Ordering::Acquire),
         })
+    }
+
+    fn invalidate_source_diagnostics(&self) {
+        if let Ok(mut cached) = self.cached_source_diagnostics.lock() {
+            *cached = None;
+        }
+    }
+
+    fn cached_or_refresh_source_diagnostics(
+        &self,
+        epoch_before: u64,
+        home: Option<&Path>,
+    ) -> SourceDiagnostics {
+        let home_key = home.map(Path::to_path_buf);
+        if let Ok(cached) = self.cached_source_diagnostics.lock() {
+            if let Some(entry) = cached.as_ref() {
+                if entry.epoch == epoch_before
+                    && entry.home == home_key
+                    && self.home_epoch.load(Ordering::Acquire) == epoch_before
+                {
+                    return entry.diagnostics.clone();
+                }
+            }
+        }
+        let fresh = self.source_diagnostics(home);
+        if self.home_epoch.load(Ordering::Acquire) == epoch_before {
+            if let Ok(mut cached) = self.cached_source_diagnostics.lock() {
+                if self.home_epoch.load(Ordering::Acquire) == epoch_before {
+                    *cached = Some(CachedDiagnostics {
+                        epoch: epoch_before,
+                        home: home_key,
+                        diagnostics: fresh.clone(),
+                    });
+                }
+            }
+            return fresh;
+        }
+        let (_, latest_home) = self.codex_home_snapshot();
+        self.source_diagnostics(latest_home.as_deref())
+    }
+
+    fn source_diagnostics(&self, home: Option<&Path>) -> SourceDiagnostics {
+        let Some(home) = home else {
+            return SourceDiagnostics::default();
+        };
+        let mut diagnostics = SourceDiagnostics {
+            root_found: fs::symlink_metadata(home)
+                .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+                .unwrap_or(false),
+            ..SourceDiagnostics::default()
+        };
+        diagnostics.origin = resolve_codex_home(&DiscoveryEnv {
+            explicit_root: Some(home.to_path_buf()),
+            ..DiscoveryEnv::default()
+        })
+        .ok()
+        .map(|resolution| match resolution.source {
+            CodexHomeOrigin::Explicit => "explicit".to_owned(),
+            CodexHomeOrigin::EnvVar => "env_var".to_owned(),
+            CodexHomeOrigin::HomeFallback => "home_fallback".to_owned(),
+        });
+        match discover_sources(home) {
+            Ok(report) => {
+                diagnostics.root_found = true;
+                diagnostics.sessions_found = report
+                    .rollouts
+                    .iter()
+                    .any(|artifact| artifact.relative_path.starts_with("sessions/"));
+                diagnostics.archived_sessions_found = report
+                    .rollouts
+                    .iter()
+                    .any(|artifact| artifact.relative_path.starts_with("archived_sessions/"));
+                diagnostics.rollout_files = report
+                    .rollouts
+                    .iter()
+                    .filter(|artifact| artifact.relative_path.starts_with("sessions/"))
+                    .count() as u64;
+                diagnostics.archived_rollout_files = report
+                    .rollouts
+                    .iter()
+                    .filter(|artifact| artifact.relative_path.starts_with("archived_sessions/"))
+                    .count() as u64;
+                diagnostics.session_index_found = report.session_index.is_some();
+                diagnostics.state_sqlite_found = report
+                    .metadata_hints
+                    .iter()
+                    .any(|artifact| artifact.kind == SourceArtifactKind::StateSqlite);
+                diagnostics.warnings = report.warnings;
+            }
+            Err(error) => diagnostics
+                .warnings
+                .push(Redactor::redact_diagnostic_text(&error.to_string())),
+        }
+        diagnostics
     }
 
     pub fn list_sessions(
@@ -179,13 +392,17 @@ impl DesktopBackend {
     ) -> Result<ListSessionsResult, String> {
         let page_limit = limit.unwrap_or(50).clamp(1, 200);
         let offset = parse_cursor(cursor.as_deref())?;
-        let store = self.store_lock()?;
-        let total = store
-            .count_sessions(query.as_deref(), filter)
+        let pooled = self.read_pool.acquire()?;
+        let (raw_sessions, total) = pooled
+            .get()?
+            .list_sessions_paged(query.as_deref(), filter, page_limit, offset)
             .map_err(core_error)?;
-        let sessions = store
-            .list_sessions(query.as_deref(), filter, page_limit, offset)
-            .map_err(core_error)?;
+        drop(pooled);
+        let redactor = Redactor::shared().map_err(core_error)?;
+        let sessions = raw_sessions
+            .iter()
+            .map(|summary| redactor.redact_summary(summary).0)
+            .collect::<Vec<_>>();
         let next_cursor = if offset.saturating_add(sessions.len() as u64) < total {
             Some((offset + sessions.len() as u64).to_string())
         } else {
@@ -205,28 +422,28 @@ impl DesktopBackend {
         limit: Option<u64>,
     ) -> Result<SessionDetailPage, String> {
         let offset = offset.unwrap_or(0);
-        let limit = limit.unwrap_or(120).min(500);
-        let page = self
-            .store_lock()?
+        let limit = limit.unwrap_or(500).min(2_000);
+        let pooled = self.read_pool.acquire()?;
+        let page = pooled
+            .get()?
             .get_session_detail(session_id, offset, limit)
             .map_err(core_error)?
             .ok_or_else(|| "session not found".to_owned())?;
-        redact_detail_preview(page)
+        drop(pooled);
+        let redactor = Redactor::shared().map_err(core_error)?;
+        Ok(redactor
+            .redact_detail_page(page, Some(PREVIEW_STRING_LIMIT))
+            .0)
     }
 
     pub fn event_raw(&self, session_id: &str, event_id: &str) -> Result<Value, String> {
-        let store = self.store_lock()?;
-        if !store
-            .event_belongs_to_session(session_id, event_id)
-            .map_err(core_error)?
-        {
-            return Err("event not found".to_owned());
-        }
-        let raw = store
-            .get_event_raw(event_id)
+        let pooled = self.read_pool.acquire()?;
+        let raw = pooled
+            .get()?
+            .get_event_raw_for_session(session_id, event_id)
             .map_err(core_error)?
             .ok_or_else(|| "event not found".to_owned())?;
-        drop(store);
+        drop(pooled);
         let redactor = Redactor::shared().map_err(core_error)?;
         Ok(redactor.redact_json(&raw, &["raw"]).0)
     }
@@ -240,32 +457,30 @@ impl DesktopBackend {
         let page_limit = limit.unwrap_or(50).clamp(1, 200);
         let offset = parse_cursor(cursor.as_deref())?;
         let home = self.current_codex_home();
-        let hits = self
-            .store_lock()?
-            .search_events(query, None, home.as_deref(), 200)
+        let (hits, total) = self
+            .read_pool
+            .acquire()?
+            .get()?
+            .search_events_paged(query, None, home.as_deref(), page_limit, offset)
             .map_err(core_error)?;
-        let total = hits.len() as u64;
-        let start = usize::try_from(offset).map_err(|_| "cursor is too large".to_owned())?;
-        let page = hits
-            .into_iter()
-            .skip(start)
-            .take(page_limit as usize)
-            .collect::<Vec<_>>();
-        let next_cursor = if offset.saturating_add(page.len() as u64) < total {
-            Some((offset + page.len() as u64).to_string())
+        let next_cursor = if offset.saturating_add(hits.len() as u64) < total {
+            Some((offset + hits.len() as u64).to_string())
         } else {
             None
         };
         Ok(SearchSessionsResult {
-            hits: page,
+            hits,
             total,
             next_cursor,
         })
     }
 
     pub fn stats_overview(&self) -> Result<StatsOverview, String> {
-        let store = self.store_lock()?;
-        store.compute_stats_overview().map_err(core_error)
+        self.read_pool
+            .acquire()?
+            .get()?
+            .compute_stats_overview()
+            .map_err(core_error)
     }
 
     pub fn preview_export_for(
@@ -273,37 +488,31 @@ impl DesktopBackend {
         session_id: &str,
         format: ExportFormat,
     ) -> Result<ExportPreview, String> {
-        let first_page = self
-            .store_lock()?
-            .get_session_detail(session_id, 0, 500)
+        let (epoch_before, _) = self.codex_home_snapshot();
+        let mut pooled = self.read_pool.acquire()?;
+        let full_page = pooled
+            .get_mut()?
+            .get_session_detail_for_export(session_id)
             .map_err(core_error)?
             .ok_or_else(|| "session not found".to_owned())?;
-        let mut combined_events = first_page.events;
-        let total = first_page.total_events;
-        let mut offset = combined_events.len() as u64;
-        while offset < total {
-            let next_page = self
-                .store_lock()?
-                .get_session_detail(session_id, offset, 500)
-                .map_err(core_error)?
-                .ok_or_else(|| "session not found".to_owned())?;
-            if next_page.events.is_empty() {
-                break;
-            }
-            offset = offset.saturating_add(next_page.events.len() as u64);
-            combined_events.extend(next_page.events);
-        }
-        let full_page = SessionDetailPage {
-            summary: first_page.summary,
-            events: combined_events,
-            total_events: total,
-            offset: 0,
-            has_more: false,
-            subagents: first_page.subagents,
-        };
+        drop(pooled);
         let redactor = Redactor::shared().map_err(core_error)?;
-        let redacted = redact_detail(full_page)?;
-        build_export_preview(&redacted, format, redactor).map_err(core_error)
+        let redacted = redactor.redact_detail_page(full_page, None).0;
+        let preview = build_export_preview(&redacted, format, redactor).map_err(core_error)?;
+        let digest = content_digest(&preview.content);
+        if self.home_epoch.load(Ordering::Acquire) != epoch_before {
+            return Err("codex_home changed during preview; reopen preview".to_owned());
+        }
+        if let Ok(mut tickets) = self.previewed_exports.lock() {
+            tickets.insert(
+                (session_id.to_owned(), format_key(format).to_owned()),
+                PreviewTicket {
+                    digest,
+                    home_epoch: epoch_before,
+                },
+            );
+        }
+        Ok(preview)
     }
 
     pub fn export_to_path(
@@ -316,9 +525,55 @@ impl DesktopBackend {
         if !confirmed {
             return Err("export requires confirmed redaction preview".to_owned());
         }
-        let preview = self.preview_export_for(session_id, format)?;
-        write_export_file(destination, &preview, self.current_codex_home().as_deref())
-            .map_err(core_error)
+        self.active_exports.fetch_add(1, Ordering::SeqCst);
+        let _export_guard = ActiveExportGuard(&self.active_exports);
+        let (epoch_snapshot, home_snapshot) = self.codex_home_snapshot();
+        if self.home_epoch.load(Ordering::SeqCst) != epoch_snapshot {
+            return Err(
+                "codex_home changed during export; reopen preview before exporting".to_owned(),
+            );
+        }
+
+        let key = (session_id.to_owned(), format_key(format).to_owned());
+        let expected_ticket = self
+            .previewed_exports
+            .lock()
+            .map_err(|_| "preview ticket lock poisoned".to_owned())?
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| "export requires reviewing the redaction preview first".to_owned())?;
+        if expected_ticket.home_epoch != epoch_snapshot {
+            return Err(
+                "codex_home changed after preview; reopen preview before exporting".to_owned(),
+            );
+        }
+        if let Some(home) = home_snapshot.as_deref() {
+            ensure_outside_codex_home(destination, home)?;
+        }
+
+        let mut pooled = self.read_pool.acquire()?;
+        let full_page = pooled
+            .get_mut()?
+            .get_session_detail_for_export(session_id)
+            .map_err(core_error)?
+            .ok_or_else(|| "session not found".to_owned())?;
+        drop(pooled);
+        let redactor = Redactor::shared().map_err(core_error)?;
+        let redacted = redactor.redact_detail_page(full_page, None).0;
+        let preview = build_export_preview(&redacted, format, redactor).map_err(core_error)?;
+        if content_digest(&preview.content) != expected_ticket.digest {
+            return Err(
+                "session content changed after preview; reopen preview before exporting".to_owned(),
+            );
+        }
+        if self.home_epoch.load(Ordering::SeqCst) != epoch_snapshot {
+            return Err("codex_home changed before writing export; reopen preview".to_owned());
+        }
+        write_export_file(destination, &preview, home_snapshot.as_deref()).map_err(core_error)?;
+        if let Ok(mut tickets) = self.previewed_exports.lock() {
+            tickets.remove(&key);
+        }
+        Ok(())
     }
 
     pub fn set_codex_home(&self, path: PathBuf) -> Result<(), String> {
@@ -328,24 +583,26 @@ impl DesktopBackend {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err("selected codex_home is not a directory".to_owned());
         }
-        let mut home = self
-            .codex_home_state
-            .lock()
-            .map_err(|_| "codex_home lock poisoned".to_owned())?;
-        *home = Some(path);
+        ensure_outside_codex_home(&self.db_path, &path)?;
+        {
+            let mut home = self
+                .codex_home_state
+                .lock()
+                .map_err(|_| "codex_home lock poisoned".to_owned())?;
+            if self.active_exports.load(Ordering::SeqCst) > 0 {
+                return Err("cannot switch CODEX_HOME while an export is in progress".to_owned());
+            }
+            let next_epoch = self.home_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            if self.active_exports.load(Ordering::SeqCst) > 0 {
+                return Err("cannot switch CODEX_HOME while an export is in progress".to_owned());
+            }
+            *home = (next_epoch, Some(path));
+        }
+        if let Ok(mut tickets) = self.previewed_exports.lock() {
+            tickets.clear();
+        }
+        self.invalidate_source_diagnostics();
         Ok(())
-    }
-
-    fn store_lock(&self) -> Result<MutexGuard<'_, IndexStore>, String> {
-        self.store
-            .lock()
-            .map_err(|_| "index store lock poisoned".to_owned())
-    }
-
-    fn write_lock(&self) -> Result<MutexGuard<'_, ()>, String> {
-        self.write_lock
-            .lock()
-            .map_err(|_| "index write lock poisoned".to_owned())
     }
 
     fn set_last_error(&self, error: String) {
@@ -359,6 +616,11 @@ impl DesktopBackend {
     }
 }
 
+/// Reject data, index, or export paths placed inside `codex_home` so source directories remain strictly read-only.
+pub fn ensure_outside_codex_home(candidate: &Path, codex_home: &Path) -> Result<(), String> {
+    core_ensure_outside_codex_home(candidate, codex_home).map_err(core_error)
+}
+
 fn core_error(error: CoreError) -> String {
     error.to_string()
 }
@@ -370,74 +632,15 @@ fn parse_cursor(cursor: Option<&str>) -> Result<u64, String> {
         .map_err(|_| "cursor must be a non-negative integer".to_owned())
 }
 
-fn redact_detail(mut page: SessionDetailPage) -> Result<SessionDetailPage, String> {
-    let redactor = Redactor::shared().map_err(core_error)?;
-    page.summary = redactor.redact_summary(&page.summary).0;
-    page.events = page
-        .events
-        .iter()
-        .map(|event| redactor.redact_event(event).0)
-        .collect();
-    page.subagents = page
-        .subagents
-        .iter()
-        .map(|link| redact_subagent(link, redactor))
-        .collect();
-    Ok(page)
-}
-
-fn redact_detail_preview(mut page: SessionDetailPage) -> Result<SessionDetailPage, String> {
-    page = redact_detail(page)?;
-    for event in &mut page.events {
-        cap_json_preview(&mut event.data, PREVIEW_STRING_LIMIT);
-        cap_json_preview(&mut event.extensions, PREVIEW_STRING_LIMIT);
-    }
-    Ok(page)
-}
-
-fn cap_json_preview(value: &mut Value, max_chars: usize) {
-    match value {
-        Value::String(text) => {
-            if text.chars().nth(max_chars).is_some() {
-                let prefix = text.chars().take(max_chars).collect::<String>();
-                let omitted = text.chars().count().saturating_sub(max_chars);
-                *text = format!(
-                    "{prefix}\n… [truncated {omitted} chars; open Raw JSON for full event]"
-                );
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                cap_json_preview(item, max_chars);
-            }
-        }
-        Value::Object(map) => {
-            for entry in map.values_mut() {
-                cap_json_preview(entry, max_chars);
-            }
-        }
-        _ => {}
+fn format_key(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Json => "json",
+        ExportFormat::Markdown => "markdown",
     }
 }
 
-fn redact_subagent(link: &SubagentLink, redactor: &Redactor) -> SubagentLink {
-    let session_id = redactor.redact_envelope_id(&link.session_id).0;
-    let parent_session_id = redactor.redact_envelope_id(&link.parent_session_id).0;
-    let spawn_event_id = link
-        .spawn_event_id
-        .as_deref()
-        .map(|id| redactor.redact_envelope_id(id).0);
-    let title = link
-        .title
-        .as_deref()
-        .map(|value| redactor.redact_str(value).0);
-    SubagentLink {
-        session_id,
-        parent_session_id,
-        spawn_event_id,
-        title,
-        status: link.status,
-    }
+fn content_digest(text: &str) -> String {
+    format!("{}:{}", text.len(), sha256_hex(text.as_bytes()))
 }
 
 pub fn validate_safe_url(url: &str) -> Result<(), String> {
@@ -634,27 +837,38 @@ pub async fn rebuild_index<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, Arc<DesktopBackend>>,
 ) -> Result<(), String> {
+    let _lifecycle = state.lifecycle_lock.lock().await;
+    if state.shutting_down.load(Ordering::Acquire) {
+        return Err("application is shutting down".to_owned());
+    }
+    state.watcher_generation.fetch_add(1, Ordering::AcqRel);
     let previous = state
         .watcher
         .lock()
         .map_err(|_| "watcher lock poisoned".to_owned())?
         .take();
     if let Some(previous) = previous {
-        previous.shutdown().await.map_err(core_error)?;
+        let shutdown_result = previous.watcher.shutdown().await;
+        let _ = tokio::task::spawn_blocking(move || previous.relay.join()).await;
+        if let Err(error) = shutdown_result {
+            let message = core_error(error);
+            state.indexing_in_progress.store(false, Ordering::Release);
+            state.set_last_error(message.clone());
+            emit_archive_update(&app, &idle_archive_batch());
+            return Err(message);
+        }
     }
 
-    let db_path = state.db_path.clone();
-    let write_lock = Arc::clone(&state.write_lock);
+    state.invalidate_source_diagnostics();
+    let writer = Arc::clone(&state.writer);
     let progress = Arc::clone(&state.indexing_in_progress);
     let home_present = state.current_codex_home().is_some();
     progress.store(home_present, Ordering::Release);
 
     let reset_res = tokio::task::spawn_blocking(move || {
-        let _guard = write_lock
-            .lock()
-            .map_err(|_| "index write lock poisoned".to_owned())?;
-        let mut writer = IndexStore::open(&db_path, CODEX_PARSER_VERSION).map_err(core_error)?;
-        writer.rebuild_reset().map_err(core_error)
+        writer
+            .run(|writer_store| writer_store.rebuild_reset())
+            .map_err(core_error)
     })
     .await
     .map_err(|error| format!("rebuild task failed: {error}"))?;
@@ -662,6 +876,7 @@ pub async fn rebuild_index<R: tauri::Runtime>(
     if let Err(error) = reset_res {
         progress.store(false, Ordering::Release);
         state.set_last_error(error.clone());
+        emit_archive_update(&app, &idle_archive_batch());
         return Err(error);
     }
 
@@ -677,7 +892,12 @@ pub async fn rebuild_index<R: tauri::Runtime>(
     );
 
     if home_present {
-        start_archive_watcher(app, Arc::clone(&*state)).await?;
+        if let Err(error) = start_archive_watcher_locked(app.clone(), Arc::clone(&*state)).await {
+            state.indexing_in_progress.store(false, Ordering::Release);
+            state.set_last_error(error.clone());
+            emit_archive_update(&app, &idle_archive_batch());
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -771,55 +991,186 @@ pub async fn start_archive_watcher<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     backend: Arc<DesktopBackend>,
 ) -> Result<(), String> {
-    let Some(home) = backend.current_codex_home() else {
-        backend.indexing_in_progress.store(false, Ordering::Release);
-        return Ok(());
-    };
-    backend.indexing_in_progress.store(true, Ordering::Release);
-    let (watcher, mut updates) =
-        ArchiveWatcher::start(home, backend.db_path.clone(), WatcherConfig::default())
-            .await
-            .map_err(|error| {
-                backend.indexing_in_progress.store(false, Ordering::Release);
-                core_error(error)
-            })?;
-    let mut slot = backend
-        .watcher
-        .lock()
-        .map_err(|_| "watcher lock poisoned".to_owned())?;
-    *slot = Some(watcher);
-    drop(slot);
-    let backend_events = Arc::clone(&backend);
-    tokio::spawn(async move {
-        while let Some(batch) = updates.recv().await {
-            backend_events
-                .indexing_in_progress
-                .store(batch.indexing_in_progress, Ordering::Release);
-            emit_archive_update(&app, &batch);
-        }
-    });
-    Ok(())
+    let _lifecycle = backend.lifecycle_lock.lock().await;
+    start_archive_watcher_locked(app, Arc::clone(&backend)).await
 }
 
-pub async fn restart_archive_watcher<R: tauri::Runtime>(
+async fn start_archive_watcher_locked<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     backend: Arc<DesktopBackend>,
 ) -> Result<(), String> {
+    if backend.shutting_down.load(Ordering::Acquire) {
+        backend.indexing_in_progress.store(false, Ordering::Release);
+        return Ok(());
+    }
+    backend.watcher_generation.fetch_add(1, Ordering::AcqRel);
     let previous = backend
         .watcher
         .lock()
         .map_err(|_| "watcher lock poisoned".to_owned())?
         .take();
     if let Some(previous) = previous {
-        previous.shutdown().await.map_err(core_error)?;
+        let shutdown_result = previous.watcher.shutdown().await;
+        let _ = tokio::task::spawn_blocking(move || previous.relay.join()).await;
+        if let Err(error) = shutdown_result {
+            let message = core_error(error);
+            backend.indexing_in_progress.store(false, Ordering::Release);
+            backend.set_last_error(message.clone());
+            emit_archive_update(&app, &idle_archive_batch());
+            return Err(message);
+        }
     }
-    start_archive_watcher(app, backend).await
+    let Some(home) = backend.current_codex_home() else {
+        backend.indexing_in_progress.store(false, Ordering::Release);
+        return Ok(());
+    };
+    if backend.shutting_down.load(Ordering::Acquire) {
+        backend.indexing_in_progress.store(false, Ordering::Release);
+        return Ok(());
+    }
+    backend.indexing_in_progress.store(true, Ordering::Release);
+    let my_gen = backend.watcher_generation.fetch_add(1, Ordering::AcqRel) + 1;
+    let (watcher, mut updates) = match ArchiveWatcher::start_with_writer(
+        home,
+        backend.db_path.clone(),
+        WatcherConfig::default(),
+        Some(Arc::clone(&backend.writer)),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => {
+            backend.indexing_in_progress.store(false, Ordering::Release);
+            let message = core_error(error);
+            backend.set_last_error(message.clone());
+            emit_archive_update(&app, &idle_archive_batch());
+            return Err(message);
+        }
+    };
+    if backend.shutting_down.load(Ordering::Acquire) {
+        let _ = watcher.shutdown().await;
+        backend.indexing_in_progress.store(false, Ordering::Release);
+        return Ok(());
+    }
+    let backend_events = Arc::clone(&backend);
+    let gen_counter = Arc::clone(&backend.watcher_generation);
+    let shutdown_flag = Arc::clone(&backend.shutting_down);
+    let app_events = app.clone();
+    let relay = std::thread::Builder::new()
+        .name("asv-desktop-relay".to_owned())
+        .spawn(move || {
+            while let Some(batch) = updates.blocking_recv() {
+                if shutdown_flag.load(Ordering::Acquire)
+                    || gen_counter.load(Ordering::Acquire) != my_gen
+                {
+                    break;
+                }
+                backend_events
+                    .indexing_in_progress
+                    .store(batch.indexing_in_progress, Ordering::Release);
+                backend_events.invalidate_source_diagnostics();
+                emit_archive_update(&app_events, &batch);
+            }
+            if !shutdown_flag.load(Ordering::Acquire)
+                && gen_counter.load(Ordering::Acquire) == my_gen
+                && backend_events
+                    .indexing_in_progress
+                    .swap(false, Ordering::AcqRel)
+            {
+                emit_archive_update(&app_events, &idle_archive_batch());
+            }
+        })
+        .map_err(|error| format!("spawn archive relay thread failed: {error}"))?;
+    {
+        let mut slot = backend
+            .watcher
+            .lock()
+            .map_err(|_| "watcher lock poisoned".to_owned())?;
+        if !backend.shutting_down.load(Ordering::Acquire)
+            && backend.watcher_generation.load(Ordering::Acquire) == my_gen
+        {
+            *slot = Some(ActiveWatcher { watcher, relay });
+            return Ok(());
+        }
+    }
+    let _ = watcher.shutdown().await;
+    let _ = tokio::task::spawn_blocking(move || relay.join()).await;
+    backend.indexing_in_progress.store(false, Ordering::Release);
+    Ok(())
+}
+
+fn idle_archive_batch() -> ArchiveUpdateBatch {
+    ArchiveUpdateBatch {
+        added_sessions: 0,
+        updated_session_ids: Vec::new(),
+        new_events: 0,
+        parse_errors: 0,
+        indexing_in_progress: false,
+    }
+}
+
+pub async fn restart_archive_watcher<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    backend: Arc<DesktopBackend>,
+) -> Result<(), String> {
+    let _lifecycle = backend.lifecycle_lock.lock().await;
+    start_archive_watcher_locked(app, Arc::clone(&backend)).await
 }
 
 pub fn shutdown_archive_watcher(backend: &DesktopBackend) {
-    if let Ok(mut slot) = backend.watcher.lock() {
-        if let Some(watcher) = slot.take() {
-            let _ = watcher.shutdown_blocking();
-        }
+    let active = {
+        let Ok(mut slot) = backend.watcher.lock() else {
+            backend.shutting_down.store(true, Ordering::SeqCst);
+            backend.watcher_generation.fetch_add(1, Ordering::SeqCst);
+            backend.writer.shutdown();
+            backend.indexing_in_progress.store(false, Ordering::Release);
+            return;
+        };
+        backend.shutting_down.store(true, Ordering::SeqCst);
+        backend.watcher_generation.fetch_add(1, Ordering::SeqCst);
+        slot.take()
+    };
+    if let Some(active) = active {
+        // Stopping the watcher thread drops `updates_tx`, waking `blocking_recv()` on all runtimes.
+        let _ = active.watcher.shutdown_blocking();
+        let _ = active.relay.join();
+    }
+    backend.writer.shutdown();
+    backend.indexing_in_progress.store(false, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shutdown_archive_watcher, ActiveWatcher, DesktopBackend};
+    use agent_core::watcher::{ArchiveWatcher, WatcherConfig};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn shutdown_archive_watcher_joins_relay_on_current_thread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        std::fs::create_dir_all(home.join("sessions/2026/12/31")).expect("sessions");
+        let db = dir.path().join("app-data").join("index.sqlite");
+        let backend = DesktopBackend::new(Some(home.clone()), db.clone()).expect("backend");
+        let (watcher, mut updates) = ArchiveWatcher::start_with_writer(
+            home,
+            db,
+            WatcherConfig::default(),
+            Some(std::sync::Arc::clone(&backend.writer)),
+        )
+        .await
+        .expect("start watcher");
+        let relay = std::thread::Builder::new()
+            .name("asv-test-relay".to_owned())
+            .spawn(move || while updates.blocking_recv().is_some() {})
+            .expect("spawn relay");
+        *backend.watcher.lock().expect("lock") = Some(ActiveWatcher { watcher, relay });
+
+        let started = Instant::now();
+        shutdown_archive_watcher(&backend);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(backend.watcher.lock().expect("lock").is_none());
+        assert!(!backend.indexing_in_progress.load(Ordering::Acquire));
     }
 }

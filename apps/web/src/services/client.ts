@@ -5,6 +5,7 @@ import { createTauriSessionViewerClient } from './tauri';
 import type { InMemorySessionViewerSeed } from './memory';
 import type {
   AppStateDto,
+  AppDiagnostics,
   ArchiveUpdateBatch,
   ExportPreview,
   ExportSessionParams,
@@ -23,6 +24,7 @@ export type Unsubscribe = () => void;
 
 export interface SessionViewerClient {
   getAppState(signal?: AbortSignal): Promise<AppStateDto>;
+  getSourceDiagnostics(signal?: AbortSignal): Promise<AppDiagnostics>;
   listSessions(params?: ListSessionsParams, signal?: AbortSignal): Promise<ListSessionsResult>;
   getSessionDetail(params: GetSessionDetailParams, signal?: AbortSignal): Promise<SessionDetailPage>;
   getEventRaw(sessionId: string, eventId: string, signal?: AbortSignal): Promise<JsonValue>;

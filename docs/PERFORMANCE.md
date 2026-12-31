@@ -47,46 +47,29 @@
    - **隐藏窗口休眠**：窗口最小化或隐藏超过 30s 后暂停无关动画并释放可重建离屏渲染状态；`onSight` / `IntersectionObserver` 仅对可见区域运行微交互。
    - **防布局抖动（Layout Thrashing）**：在首帧渲染前测量并预留滚动条宽度（`--asv-scrollbar-w`）；固定行高/占位骨架尺寸；禁止在高频切换 Tab 时修改根节点 `<html>` 上的动态尺寸变量引发全页样式重算（应限定到局部容器作用域）。
 4. **核心代码体积预算**：
-   - 阶段 4 建立前端构建时，必须配置主 Bundle 体积守卫检查（Gzip 与 Raw 大小预算），3D 视图与重型解析/图表组件必须通过路由/条件动态分包加载。
+   - 阶段 4 建立前端构建时，必须配置主 Bundle 体积守卫检查（Gzip 与 Raw 大小预算），重型解析与图表组件必须通过路由/条件动态分包加载。
 
 ---
 
-## 4. 实测性能基准记录（2026-12-30 Windows Release 实测）
+## 4. `v0.1.2` 性能基线记录（Windows `--release`）
 
-以下数据来自本机真实 `--release` 构建产物（`crates/agent-cli`）与 Playwright / Edge 无头浏览器在隔离 `TempDir` 中的实际测量结果（基准脚本见 `tests/rust/benchmark.py` 与 `tests/e2e/perf-10k.spec.ts`）：
+以下数据为 `v0.1.2` 在当前应用源码上的隔离 Windows `--release` 实测结果：
 
-### 4.1 后端扫描、FTS5 检索、统计与重建对比（优化前 vs 流式分块 + SQL 聚合优化后）
+### 4.1 后端 CLI `10k / 100k` 基准（`tests/rust/benchmark.py --skip-build`）
 
-| 数据规模（事件数 / 源 JSONL / SQLite） | 指标 | 优化前基线 | 优化后实测 | 达标情况 |
-| --- | --- | --- | --- | --- |
-| 10,000 events (1.79 MB / 6.09 MB) | 全量扫描耗时 / 峰值 RSS | `1337.48 ms` / `89.79 MB` | `2058.75 ms` / `20.11 MB` | RSS 降低 4.5x |
-| 10,000 events | 索引重建 / FTS5 搜索 / 统计 | `1341.28 ms` / `70.52 ms` / `109.65 ms` | `1103.84 ms` / `75.40 ms` / `84.57 ms` | 搜索 `< 150 ms` |
-| 50,000 events (8.97 MB / 30.30 MB) | 全量扫描耗时 / 峰值 RSS | `6505.37 ms` / `400.64 MB` | `4971.95 ms` / `20.73 MB` | **RSS 降至 20.73 MB（基线 `< 150 MB`）** |
-| 50,000 events | 索引重建 / FTS5 搜索 / 统计 | `6695.78 ms` / `68.21 ms` / `310.96 ms` | `5022.48 ms` / `70.88 ms` / `124.38 ms` | 统计提速 2.5x |
-| 100,000 events (17.94 MB / 60.71 MB) | 全量扫描耗时 / 峰值 RSS | `13087.50 ms` / `790.91 MB` | `9590.78 ms` / `20.88 MB` | **RSS 降低 37.9x，保持约 21 MB 恒定** |
-| 100,000 events | 索引重建 / FTS5 搜索 / 统计 | `13469.12 ms` / `81.31 ms` / `615.51 ms` | `9757.37 ms` / `80.58 ms` / `184.69 ms` | 搜索 80.58 ms，统计提速 3.3x |
+| 数据规模（事件数 / JSONL / SQLite） | 全量扫描耗时 | 扫描峰值 RSS | FTS5 搜索耗时 | 统计汇总耗时 | 重建索引耗时 |
+| --- | --- | --- | --- | --- | --- |
+| `10,000` (`1.79 MB` / `6.1 MB`) | `550.75 ms` | `32.79 MB` | `75.39 ms` | `63.68 ms` | `547.59 ms` (`33.0 MB`) |
+| `100,000` (`17.94 MB` / `60.72 MB`) | `7422.28 ms` | `44.11 MB` | `143.11 ms` | `210.97 ms` | `8105.46 ms` (`44.61 MB`) |
 
-> 说明：优化机制包括 `parse_rollout_incremental_chunked`（每 1,000 条提交一批，消除整文件 `Vec<CanonicalEvent>` 驻留）、`get_session_summary_by_source`（免全量事件反序列化）、`prepare_cached` + `RETURNING rowid` 事务复用与 `IndexStore::compute_stats_overview` 纯 SQL 聚合。
+### 4.2 前端 10k 虚拟滚动与桌面大容量（`811` 文件 / `1.914 GB` / `51,093` 事件）
 
-### 4.2 前端冷启动、10k 虚拟滚动与产物分包实测
+| 实测场景 | 关键实测指标 |
+| --- | --- |
+| Playwright 10k 工作台（`perf-10k.spec.ts`） | 冷启动 TTI `248 ms` · FTS RTT `17.9 ms`（UI 防抖总计 `226 ms`）· 虚拟滚动 **`157.9 fps`**（`avgDeltaMs = 6.33 ms`，挂载行 `14–22`） |
+| Vite 生产构建产物 | 主 JS `391.17 kB`（gzip `121.27 kB`）、按需视图分包 `visualizations 9.67 kB` + `gallery 18.06 kB`、CSS `index 64.16 kB`（gzip `9.75 kB`）+ `visualizations 6.16 kB` + `gallery 1.05 kB` |
+| `v0.1.2` NSIS 安装版桌面端（`verify-installer.ps1`） | 安装包 `3.69 MiB` / exe `14.59 MiB` · 宿主 RSS `33.43 MB`（WebView2 6 进程 `446.2 MB`，合计 `479.63 MB`）· `8/8` 源 SHA-256 零改 |
+| 桌面窗口 `1.914 GB` 模拟实测（`bench-191gb.ps1`） | 原生窗口 **`205 ms`** 秒开（`1942×1286`）· 关闭退出 `236 ms` · 建库期间 `uiPingMs` `0–10 ms`（宿主 RSS `62.34–69.25 MB`）· `5/5` 源 SHA-256 零改 |
+| 核心 `1.914 GB` 后台并发基准（`bench-191gb-backend.ps1`） | 中途取消中止 `4.78 ms` · 首批会话 `115.81–121.53 ms` · 全量并发探测列表 `<= 15.94 ms` / 详情 `<= 58.26 ms` · 热重开 `4.02 s`（`initial_list_ms = 5.01 ms`） |
 
-| 实测项目 | 实测结果 | 对应基线 / 说明 |
-| --- | --- | --- |
-| 10k 已索引归档冷启动 TTI | `290 ms` | 基线 `< 600 ms`（通过，`v0.1.1` Playwright 实测） |
-| 10k 索引 HTTP + FTS5 检索接口 RTT | `20.8 ms`（含 UI 防抖总计 `279 ms`） | 基线 `< 150 ms`（通过） |
-| 10k 事件 `@tanstack/react-virtual` 滚动 | `139.6 fps`（`avgDeltaMs = 7.16 ms`，DOM 仅挂载 `14–23` 行，滚动高度 `926,825 px`） | 基线稳定 `60 fps`（通过） |
-| Vite 生产产物主 JS / 主 CSS | 主 JS `374.26 kB`（gzip `115.89 kB`）、主 CSS `54.24 kB`（gzip `8.33 kB`） | 含 `i18n` 双语词典；`timeline3d` 独立分包 `8.52 kB` JS + `1.96 kB` CSS |
-| Windows Tauri 2 发布版进程内存（沙箱运行 `fixtures/sanitized/`） | Rust 桌面宿主 `35.15 MB` RSS（WebView2 6 进程合计 `446.59 MB`） | NSIS `0.1.1` 安装后实测，源目录 `8/8` 文件 SHA-256 零修改 |
-
-### 4.3 `v0.1.1` 大容量归档非阻塞冷启动与并发读写实测（811 文件 / 1.914 GB）
-
-针对真实大体积归档场景（合成隔离 `TempDir` 共 `811` 个 rollout 文件、`2,055,126,715 B` / `1.914 GB`、`51,093` 条事件），使用 `agent-desktop.exe` 与 `--release` `bench_desktop_191gb` 实测结果如下：
-
-| 实测项目 | 实测结果 | 技术机制说明 |
-| --- | --- | --- |
-| 桌面端 GUI 冷启动原生窗口呈现（`bench-191gb.ps1`） | **`167 ms`** | `DesktopBackend::new()` 仅打开 WAL 连接，完全移除同步 `sync_once()` 阻塞 |
-| `DesktopBackend::new()` / `ArchiveWatcher::start()` | `32.77–36.36 ms`（冷）/ `4.54 ms`（热） · Watcher `0.34–0.42 ms` | 后台 `spawn_blocking` 独立写库，按 `mtime_ns DESC` 倒序优先入库最新会话 |
-| 首批最新会话前端可见延迟（`first_batch_ms`） | **`125.66–129.46 ms`** | 解析首份最新会话及每 `250 ms` / `6` 文件增量推送 `archive://updated` |
-| 1.914 GB 后台建库期间前端并发查询耗时 | 列表 `0.63 ms`（短窗）/ `78.85 ms`（460 次并发峰值）、详情 `19.75 ms` | 读写连接分离 + `count_sessions` / `event_belongs_to_session` SQL 索引定位 + `write_lock` |
-| 后台建库中途关闭桌面窗口中止耗时 | **`108 ms`**（GUI `WM_CLOSE`）/ `255.55 ms`（核心测试取消） | 文件与分块粒度的 `ShutdownToken` 协作中断 |
-| 811 文件 / 1.914 GB 热启动复扫与全量冷建库 | 热复扫 `436.32 ms` · 全量冷建库 `144.64 s`（后台运行不阻塞 UI） | `Redactor::shared()` 全局正则缓存与零拷贝 `Cow` 快路径 |
+> 注：当前实现采用独立写线程 `DbWriteActor`（提交与关闭互斥串行无竞态）、事务快照化 WAL `ReadConnPool`、同流全前缀 `PrefixDigest` + `.jsonl.zst` 首趟 `O(1)` 内存完整校验、`SCHEMA_VERSION="6"` 与 `Redactor::shared()`。所有基准测试均在隔离临时目录执行；非 Windows 平台实测待在对应宿主完成。

@@ -1,5 +1,6 @@
 import type {
   AppStateDto,
+  AppDiagnostics,
   ExportPreview,
   ExportSessionParams,
   GetSessionDetailParams,
@@ -68,6 +69,7 @@ export const createHttpSessionViewerClient = (options: Pick<SessionViewerClientO
 
   return {
     getAppState: (signal) => request<AppStateDto>('/api/state', {}, signal),
+    getSourceDiagnostics: (signal) => request<AppDiagnostics>('/api/diagnostics', {}, signal),
     listSessions: (params: ListSessionsParams = {}, signal) => request<ListSessionsResult>(`/api/sessions${toQuery(params)}`, {}, signal),
     getSessionDetail: async (params: GetSessionDetailParams, signal) => validateDetail(await request<unknown>(`/api/sessions/${encodeURIComponent(params.session_id)}${toQuery({ offset: params.offset, limit: params.limit })}`, {}, signal)),
     getEventRaw: (sessionId: string, eventId: string, signal) => request<JsonValue>(`/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(eventId)}/raw`, {}, signal),

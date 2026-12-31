@@ -1,11 +1,13 @@
 //! Streaming, versioned Codex JSONL and Zstandard rollout parser.
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
+use crate::discovery::open_confined_regular_file;
 use crate::error::CoreError;
 use crate::model::{
     CanonicalEvent, CompatibilityStatus, EventStatus, SessionSourceAdapter, SessionStatus,
@@ -15,6 +17,107 @@ use crate::model::{
 pub const CODEX_PARSER_VERSION: &str = "codex-v1";
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SNIPPET_CHARS: usize = 4096;
+
+/// Dual 64-bit byte-domain digest computed directly over consumed source bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefixDigest {
+    pub compressed: bool,
+    pub bytes_hashed: u64,
+    pub h1: u64,
+    pub h2: u64,
+}
+
+impl PrefixDigest {
+    pub fn new(compressed: bool) -> Self {
+        Self {
+            compressed,
+            bytes_hashed: 0,
+            h1: 0xcbf29ce484222325,
+            h2: 0x9e3779b97f4a7c15,
+        }
+    }
+
+    pub fn update(&mut self, chunk: &[u8]) {
+        for &byte in chunk {
+            self.h1 ^= u64::from(byte);
+            self.h1 = self.h1.wrapping_mul(0x100000001b3);
+            self.h2 = (self.h2 ^ u64::from(byte).wrapping_mul(0xbf58476d1ce4e5b9))
+                .rotate_left(13)
+                .wrapping_mul(0x94d049bb133111eb);
+        }
+        self.bytes_hashed += chunk.len() as u64;
+    }
+
+    pub fn encode(self) -> String {
+        let domain = if self.compressed { "zst" } else { "raw" };
+        format!(
+            "{}:{}:{:016x}:{:016x}",
+            domain, self.bytes_hashed, self.h1, self.h2
+        )
+    }
+
+    pub fn decode(raw: &str) -> Option<Self> {
+        let mut parts = raw.split(':');
+        let domain = parts.next()?;
+        let compressed = match domain {
+            "raw" => false,
+            "zst" => true,
+            _ => return None,
+        };
+        let bytes_hashed = parts.next()?.parse::<u64>().ok()?;
+        let h1 = u64::from_str_radix(parts.next()?, 16).ok()?;
+        let h2 = u64::from_str_radix(parts.next()?, 16).ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            compressed,
+            bytes_hashed,
+            h1,
+            h2,
+        })
+    }
+}
+
+struct SharedFileDigest {
+    state: Arc<Mutex<PrefixDigest>>,
+    file: File,
+}
+
+impl Read for SharedFileDigest {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read(buf)?;
+        if read > 0 {
+            if let Ok(mut guard) = self.state.lock() {
+                guard.update(&buf[..read]);
+            }
+        }
+        Ok(read)
+    }
+}
+
+/// Hash `0..target_limit` from a confined regular file (raw or zst compressed domain).
+pub fn compute_file_prefix_digest(
+    path: &Path,
+    confined_root: Option<&Path>,
+    compressed: bool,
+    target_limit: u64,
+) -> Option<PrefixDigest> {
+    let mut file = open_confined_regular_file(path, confined_root).ok()?;
+    let mut state = PrefixDigest::new(compressed);
+    let mut remaining = target_limit;
+    let mut buffer = [0u8; 65_536];
+    while remaining > 0 {
+        let wanted = (remaining as usize).min(buffer.len());
+        let read = file.read(&mut buffer[..wanted]).ok()?;
+        if read == 0 {
+            return None;
+        }
+        state.update(&buffer[..read]);
+        remaining -= read as u64;
+    }
+    Some(state)
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct TokenTotals {
@@ -63,6 +166,7 @@ pub struct ParsedRolloutBatch {
     pub next_line_number: u64,
     pub pending_partial: Option<String>,
     pub warnings: Vec<String>,
+    pub prefix_digest: Option<PrefixDigest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +210,39 @@ pub fn parse_rollout_incremental_chunked<F>(
     start_ordinal: u64,
     allow_eof_without_newline: bool,
     chunk_size: usize,
+    on_chunk: F,
+) -> Result<(), CoreError>
+where
+    F: FnMut(ParsedRolloutBatch) -> Result<(), CoreError>,
+{
+    parse_rollout_incremental_chunked_confined(
+        path,
+        None,
+        None,
+        relative_file,
+        initial_session_id,
+        start_byte_offset,
+        start_line,
+        start_ordinal,
+        allow_eof_without_newline,
+        chunk_size,
+        on_chunk,
+    )
+}
+
+/// Parse complete newline-terminated records with root symlink confinement and inline byte-digest computation.
+#[allow(clippy::too_many_arguments)]
+pub fn parse_rollout_incremental_chunked_confined<F>(
+    path: &Path,
+    confined_root: Option<&Path>,
+    initial_digest: Option<PrefixDigest>,
+    relative_file: &str,
+    initial_session_id: Option<&str>,
+    start_byte_offset: u64,
+    start_line: u64,
+    start_ordinal: u64,
+    allow_eof_without_newline: bool,
+    chunk_size: usize,
     mut on_chunk: F,
 ) -> Result<(), CoreError>
 where
@@ -113,6 +250,8 @@ where
 {
     parse_internal_chunked(
         path,
+        confined_root,
+        initial_digest,
         relative_file,
         initial_session_id,
         start_byte_offset,
@@ -166,7 +305,15 @@ pub fn parse_rollout_incremental_with_session(
 pub fn read_session_index_hints(
     path: &Path,
 ) -> Result<HashMap<String, SessionIndexHint>, CoreError> {
-    let file = File::open(path).map_err(|e| CoreError::io("open", path, e))?;
+    read_session_index_hints_confined(path, None)
+}
+
+/// Read session index hints after verifying the index file is a non-symlink confined inside `confined_root`.
+pub fn read_session_index_hints_confined(
+    path: &Path,
+    confined_root: Option<&Path>,
+) -> Result<HashMap<String, SessionIndexHint>, CoreError> {
+    let file = open_confined_regular_file(path, confined_root)?;
     let mut reader = BufReader::new(file);
     let mut output = HashMap::new();
     let mut line = Vec::new();
@@ -181,25 +328,57 @@ pub fn read_session_index_hints(
         if let Ok(Value::Object(obj)) =
             serde_json::from_str::<Value>(text.trim_end_matches(['\r', '\n']))
         {
-            if let Some(session_id) = obj.get("session_id").and_then(Value::as_str) {
+            let metadata = obj
+                .get("payload")
+                .and_then(Value::as_object)
+                .unwrap_or(&obj);
+            let session_id = metadata
+                .get("session_id")
+                .or_else(|| metadata.get("id"))
+                .or_else(|| metadata.get("thread_id"))
+                .and_then(Value::as_str);
+            if let Some(session_id) = session_id {
+                let rollout_path = metadata
+                    .get("rollout_path")
+                    .or_else(|| metadata.get("rollout_file"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        metadata
+                            .get("rollout")
+                            .and_then(Value::as_object)
+                            .and_then(|rollout| {
+                                rollout
+                                    .get("path")
+                                    .or_else(|| rollout.get("rollout_path"))
+                                    .and_then(Value::as_str)
+                            })
+                            .map(str::to_owned)
+                    });
                 output.insert(
                     session_id.to_owned(),
                     SessionIndexHint {
                         session_id: session_id.to_owned(),
-                        rollout_path: obj
-                            .get("rollout_path")
+                        rollout_path,
+                        title: metadata
+                            .get("title")
+                            .or_else(|| metadata.get("thread_name"))
                             .and_then(Value::as_str)
                             .map(str::to_owned),
-                        title: obj.get("title").and_then(Value::as_str).map(str::to_owned),
-                        created_at: obj
+                        created_at: metadata
                             .get("created_at")
                             .and_then(Value::as_str)
                             .map(str::to_owned),
-                        updated_at: obj
+                        updated_at: metadata
                             .get("updated_at")
                             .and_then(Value::as_str)
                             .map(str::to_owned),
-                        cwd: obj.get("cwd").and_then(Value::as_str).map(str::to_owned),
+                        cwd: metadata
+                            .get("cwd")
+                            .or_else(|| metadata.get("workdir"))
+                            .or_else(|| metadata.get("working_directory"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                     },
                 );
             }
@@ -221,6 +400,8 @@ fn parse_internal(
     let mut final_batch = None;
     parse_internal_chunked(
         path,
+        None,
+        None,
         relative_file,
         initial_session_id,
         start_byte_offset,
@@ -239,6 +420,8 @@ fn parse_internal(
 #[allow(clippy::too_many_arguments)]
 fn parse_internal_chunked(
     path: &Path,
+    confined_root: Option<&Path>,
+    initial_digest: Option<PrefixDigest>,
     relative_file: &str,
     initial_session_id: Option<&str>,
     start_byte_offset: u64,
@@ -250,8 +433,22 @@ fn parse_internal_chunked(
 ) -> Result<(), CoreError> {
     let compressed = path.extension().and_then(|e| e.to_str()) == Some("zst");
     if compressed {
-        let file = File::open(path).map_err(|e| CoreError::io("open", path, e))?;
-        let decoder = zstd::stream::Decoder::new(BufReader::new(file))
+        let mut file = open_confined_regular_file(path, confined_root)?;
+        {
+            // Verify full compressed stream integrity in O(1) memory before committing any chunk.
+            let mut validator = zstd::stream::Decoder::new(BufReader::new(&mut file))
+                .map_err(|e| CoreError::compression(e.to_string()))?;
+            std::io::copy(&mut validator, &mut std::io::sink())
+                .map_err(|e| CoreError::compression(e.to_string()))?;
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| CoreError::io("seek", path, e))?;
+        let shared_digest = Arc::new(Mutex::new(PrefixDigest::new(true)));
+        let hashing_reader = SharedFileDigest {
+            state: Arc::clone(&shared_digest),
+            file,
+        };
+        let decoder = zstd::stream::Decoder::new(BufReader::new(hashing_reader))
             .map_err(|e| CoreError::compression(e.to_string()))?;
         let reader = BufReader::new(decoder);
         parse_reader_chunked(
@@ -264,13 +461,18 @@ fn parse_internal_chunked(
             start_ordinal,
             allow_eof_without_newline,
             chunk_size,
+            None,
+            Some(&shared_digest),
             on_chunk,
         )
     } else {
-        let mut file = File::open(path).map_err(|e| CoreError::io("open", path, e))?;
+        let mut file = open_confined_regular_file(path, confined_root)?;
         file.seek(SeekFrom::Start(start_byte_offset))
             .map_err(|e| CoreError::io("seek", path, e))?;
         let reader = BufReader::new(file);
+        let digest = initial_digest
+            .filter(|d| !d.compressed && d.bytes_hashed == start_byte_offset)
+            .unwrap_or_else(|| PrefixDigest::new(false));
         parse_reader_chunked(
             reader,
             path,
@@ -281,6 +483,8 @@ fn parse_internal_chunked(
             start_ordinal,
             allow_eof_without_newline,
             chunk_size,
+            Some(digest),
+            None,
             on_chunk,
         )
     }
@@ -297,6 +501,8 @@ fn parse_reader_chunked<R: BufRead>(
     start_ordinal: u64,
     allow_eof_without_newline: bool,
     chunk_size: usize,
+    mut raw_digest: Option<PrefixDigest>,
+    zst_digest: Option<&Arc<Mutex<PrefixDigest>>>,
     on_chunk: &mut dyn FnMut(ParsedRolloutBatch) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
     let effective_chunk_size = chunk_size.max(1);
@@ -354,6 +560,7 @@ fn parse_reader_chunked<R: BufRead>(
         line_number: u64,
         pending_partial: Option<String>,
         warnings: Vec<String>,
+        prefix_digest: Option<PrefixDigest>,
     ) -> ParsedRolloutBatch {
         let resolved_id = if session_id.is_empty() {
             fallback_session_id.to_owned()
@@ -403,18 +610,56 @@ fn parse_reader_chunked<R: BufRead>(
             next_line_number: line_number,
             pending_partial,
             warnings,
+            prefix_digest,
         }
     }
 
     loop {
-        let (count, has_newline, too_long) = read_bounded_line(&mut reader, &mut buffer)
-            .map_err(|e| CoreError::io("read", path, e))?;
+        let saved_digest = raw_digest;
+        let (count, has_newline, too_long) =
+            read_bounded_line(&mut reader, &mut buffer, raw_digest.as_mut())
+                .map_err(|e| CoreError::io("read", path, e))?;
         if count == 0 {
             break;
         }
         if !has_newline && !allow_eof_without_newline {
+            raw_digest = saved_digest;
             pending_partial = Some(safe_text(&buffer));
             break;
+        }
+        if events.len() >= effective_chunk_size {
+            let chunk_digest = if zst_digest.is_some() {
+                None
+            } else {
+                saved_digest
+            };
+            let batch = build_chunk_batch(
+                &session_id,
+                &fallback_session_id,
+                &title,
+                &cwd,
+                &model,
+                status,
+                &started_at,
+                &updated_at,
+                total_events,
+                tool_calls,
+                errors,
+                usage_records,
+                token_usage_sum,
+                token_count_sum,
+                relative_file,
+                compatibility,
+                std::mem::take(&mut events),
+                subagents.clone(),
+                byte_offset,
+                line_number,
+                None,
+                std::mem::take(&mut warnings),
+                chunk_digest,
+            );
+            on_chunk(batch)?;
+            emitted_any = true;
         }
         let line_start = byte_offset;
         byte_offset = byte_offset.saturating_add(count as u64);
@@ -476,38 +721,24 @@ fn parse_reader_chunked<R: BufRead>(
         events.push(event);
         total_events = total_events.saturating_add(1);
         buffer.clear();
-
-        if events.len() >= effective_chunk_size {
-            let batch = build_chunk_batch(
-                &session_id,
-                &fallback_session_id,
-                &title,
-                &cwd,
-                &model,
-                status,
-                &started_at,
-                &updated_at,
-                total_events,
-                tool_calls,
-                errors,
-                usage_records,
-                token_usage_sum,
-                token_count_sum,
-                relative_file,
-                compatibility,
-                std::mem::take(&mut events),
-                subagents.clone(),
-                byte_offset,
-                line_number,
-                None,
-                std::mem::take(&mut warnings),
-            );
-            on_chunk(batch)?;
-            emitted_any = true;
-        }
     }
 
     if !events.is_empty() || !emitted_any || pending_partial.is_some() {
+        let final_digest = if let Some(shared) = zst_digest {
+            let mut tail = [0u8; 256];
+            loop {
+                match reader.read(&mut tail) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) => {
+                        return Err(CoreError::io("read compressed source trailer", path, error));
+                    }
+                }
+            }
+            shared.lock().ok().map(|guard| *guard)
+        } else {
+            raw_digest
+        };
         let batch = build_chunk_batch(
             &session_id,
             &fallback_session_id,
@@ -531,6 +762,7 @@ fn parse_reader_chunked<R: BufRead>(
             line_number,
             pending_partial,
             warnings,
+            final_digest,
         );
         on_chunk(batch)?;
     }
@@ -541,11 +773,13 @@ fn parse_reader_chunked<R: BufRead>(
 fn read_bounded_line<R: BufRead>(
     reader: &mut R,
     output: &mut Vec<u8>,
+    digest: Option<&mut PrefixDigest>,
 ) -> io::Result<(usize, bool, bool)> {
     output.clear();
     let mut consumed = 0usize;
     let mut has_newline = false;
     let mut too_long = false;
+    let mut digest = digest;
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
@@ -553,6 +787,9 @@ fn read_bounded_line<R: BufRead>(
         }
         let newline = available.iter().position(|b| *b == b'\n');
         let take = newline.map_or(available.len(), |i| i + 1);
+        if let Some(ref mut d) = digest {
+            d.update(&available[..take]);
+        }
         if output.len() < MAX_LINE_BYTES {
             let keep = take.min(MAX_LINE_BYTES - output.len());
             output.extend_from_slice(&available[..keep]);
@@ -595,11 +832,28 @@ fn normalize_record(
     subagents: &mut Vec<SubagentLink>,
 ) -> CanonicalEvent {
     let raw = Value::Object(record.clone());
-    let record_type = record
+    let mut record_type = record
         .get("type")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let payload = record.get("payload").cloned().unwrap_or(Value::Null);
+    let mut payload = record.get("payload").cloned().unwrap_or(Value::Null);
+    if !record.contains_key("payload") {
+        if let Some(type_name) = record_type.as_deref() {
+            let legacy_record_type = legacy_record_type(type_name);
+            let legacy_payload_type = legacy_payload_type(type_name);
+            if legacy_record_type.is_some() || is_envelope_record_type(type_name) {
+                let mut payload_map = record.clone();
+                payload_map.remove("type");
+                if let Some(payload_type) = legacy_payload_type {
+                    payload_map.insert("type".to_owned(), Value::String(payload_type.to_owned()));
+                }
+                payload = Value::Object(payload_map);
+                if let Some(envelope_type) = legacy_record_type {
+                    record_type = Some(envelope_type.to_owned());
+                }
+            }
+        }
+    }
     let payload_obj_owned = payload.as_object().cloned();
     let payload_obj = payload_obj_owned.as_ref();
     let payload_type = payload_obj
@@ -840,6 +1094,40 @@ fn normalize_record(
         extensions: Value::Object(extensions),
         raw,
     }
+}
+
+fn is_envelope_record_type(value: &str) -> bool {
+    matches!(
+        value,
+        "session_meta"
+            | "turn_context"
+            | "event_msg"
+            | "response_item"
+            | "token_usage_record"
+            | "world_state"
+    )
+}
+
+fn legacy_record_type(value: &str) -> Option<&'static str> {
+    match value {
+        "message"
+        | "reasoning"
+        | "function_call"
+        | "function_call_output"
+        | "custom_tool_call"
+        | "custom_tool_call_output"
+        | "agent_message"
+        | "ghost_snapshot"
+        | "local_shell_call"
+        | "web_search_call" => Some("response_item"),
+        "task_started" | "task_complete" | "item_completed" | "token_count" | "error" | "retry"
+        | "warning" | "stream_error" | "turn_aborted" | "context_compacted" => Some("event_msg"),
+        _ => None,
+    }
+}
+
+fn legacy_payload_type(value: &str) -> Option<&str> {
+    legacy_record_type(value).map(|_| value)
 }
 
 fn classify(

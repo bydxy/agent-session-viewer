@@ -1,11 +1,15 @@
 //! Debounced filesystem watcher, byte-offset tailing, and bounded event bus.
 
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc as std_mpsc, Arc, Condvar, Mutex,
+};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, Notify};
 
 use crate::discovery::{discover_sources, DiscoveredArtifact, SourceArtifactKind};
 use crate::error::CoreError;
@@ -14,8 +18,9 @@ use crate::model::{
     ArchiveUpdateBatch, CompatibilityStatus, SessionStatus, SessionSummary, SubagentLink,
 };
 use crate::parser::{
-    parse_rollout_incremental_chunked, read_session_index_hints, ParsedRolloutBatch,
-    SessionIndexHint, CODEX_PARSER_VERSION,
+    compute_file_prefix_digest, parse_rollout_incremental_chunked_confined,
+    read_session_index_hints_confined, ParsedRolloutBatch, PrefixDigest, SessionIndexHint,
+    CODEX_PARSER_VERSION,
 };
 use crate::redact::Redactor;
 
@@ -23,6 +28,134 @@ const WATCHER_CHUNK_SIZE: usize = 2_000;
 const PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 const PROGRESS_FLUSH_FILES: usize = 6;
 const SHUTDOWN_SENTINEL: &str = "__asv_sync_cancelled__";
+
+type WriterJob = Box<dyn FnOnce(&mut IndexStore) + Send + 'static>;
+
+enum WriterCommand {
+    Execute(WriterJob),
+    Shutdown,
+}
+
+struct DbWriteActorInner {
+    tx: Mutex<Option<std_mpsc::Sender<WriterCommand>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for DbWriteActorInner {
+    fn drop(&mut self) {
+        if let Ok(mut tx_slot) = self.tx.lock() {
+            if let Some(tx) = tx_slot.take() {
+                let _ = tx.send(WriterCommand::Shutdown);
+            }
+        }
+        let handle = self.worker.lock().ok().and_then(|mut worker| worker.take());
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Exclusive single-thread writer actor for SQLite index mutations.
+/// No caller holds a mutex while performing filesystem or SQLite I/O.
+#[derive(Clone)]
+pub struct DbWriteActor {
+    inner: Arc<DbWriteActorInner>,
+}
+
+impl DbWriteActor {
+    /// Spawn a dedicated writer OS thread owning its WAL SQLite connection.
+    pub fn open(db_path: PathBuf, parser_version: String) -> Result<Self, CoreError> {
+        let (tx, rx) = std_mpsc::channel::<WriterCommand>();
+        let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<(), CoreError>>(1);
+        let worker = thread::Builder::new()
+            .name("asv-sqlite-writer".to_owned())
+            .spawn(move || {
+                let mut store = match IndexStore::open(&db_path, &parser_version) {
+                    Ok(store) => {
+                        let _ = ready_tx.send(Ok(()));
+                        store
+                    }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                        return;
+                    }
+                };
+                while let Ok(command) = rx.recv() {
+                    match command {
+                        WriterCommand::Execute(job) => job(&mut store),
+                        WriterCommand::Shutdown => break,
+                    }
+                }
+            })
+            .map_err(|error| {
+                CoreError::database(format!("spawn sqlite writer thread failed: {error}"))
+            })?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                inner: Arc::new(DbWriteActorInner {
+                    tx: Mutex::new(Some(tx)),
+                    worker: Mutex::new(Some(worker)),
+                }),
+            }),
+            Ok(Err(error)) => {
+                let _ = worker.join();
+                Err(error)
+            }
+            Err(error) => {
+                let _ = worker.join();
+                Err(CoreError::database(format!(
+                    "sqlite writer initialization channel failed: {error}"
+                )))
+            }
+        }
+    }
+
+    /// Execute one closure exclusively on the writer thread without holding a mutex across I/O.
+    pub fn run<T, F>(&self, job: F) -> Result<T, CoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut IndexStore) -> Result<T, CoreError> + Send + 'static,
+    {
+        let (reply_tx, reply_rx) = std_mpsc::sync_channel::<Result<T, CoreError>>(1);
+        {
+            // Keep tx_slot locked only for non-blocking enqueue so Shutdown cannot overtake accepted work.
+            let tx_slot = self
+                .inner
+                .tx
+                .lock()
+                .map_err(|_| CoreError::database("sqlite writer channel lock poisoned"))?;
+            let Some(sender) = tx_slot.as_ref() else {
+                return Err(CoreError::database("sqlite writer has already shut down"));
+            };
+            sender
+                .send(WriterCommand::Execute(Box::new(move |store| {
+                    let _ = reply_tx.send(job(store));
+                })))
+                .map_err(|_| CoreError::database("sqlite writer thread exited"))?;
+        }
+        reply_rx
+            .recv()
+            .map_err(|_| CoreError::database("sqlite writer did not return a result"))?
+    }
+
+    /// Shut down the writer thread cleanly and wait for queued writes to exit.
+    pub fn shutdown(&self) {
+        if let Ok(mut tx_slot) = self.inner.tx.lock() {
+            if let Some(tx) = tx_slot.take() {
+                let _ = tx.send(WriterCommand::Shutdown);
+            }
+        }
+        let handle = self
+            .inner
+            .worker
+            .lock()
+            .ok()
+            .and_then(|mut worker| worker.take());
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+}
 
 /// Perform one read-only synchronization pass over a Codex home.
 pub fn sync_codex_home_once(
@@ -127,12 +260,38 @@ pub fn sync_codex_home_streaming<F>(
     codex_home: &Path,
     store: &mut IndexStore,
     shutdown: &ShutdownToken,
+    on_batch: F,
+) -> Result<ArchiveUpdateBatch, CoreError>
+where
+    F: FnMut(ArchiveUpdateBatch),
+{
+    sync_codex_home_streaming_with_writer(codex_home, store, shutdown, None, on_batch)
+}
+
+/// Synchronize a Codex home with an optional dedicated SQLite writer actor.
+pub fn sync_codex_home_streaming_with_writer<F>(
+    codex_home: &Path,
+    store: &mut IndexStore,
+    shutdown: &ShutdownToken,
+    writer: Option<&Arc<DbWriteActor>>,
     mut on_batch: F,
 ) -> Result<ArchiveUpdateBatch, CoreError>
 where
     F: FnMut(ArchiveUpdateBatch),
 {
     let mut report = discover_sources(codex_home)?;
+    if let Some(critical) = report.warnings.iter().find(|warning| {
+        warning.contains("rollout directory skipped")
+            || warning.contains("could not inspect directory")
+    }) {
+        return Err(CoreError::io(
+            "scan codex archive",
+            codex_home,
+            std::io::Error::other(critical.clone()),
+        ));
+    }
+    let canonical_home = std::fs::canonicalize(codex_home)
+        .map_err(|error| CoreError::io("canonicalize codex archive", codex_home, error))?;
     // Process newest rollout files first so recent sessions appear in the UI immediately.
     report.rollouts.sort_by(|left, right| {
         right
@@ -143,7 +302,7 @@ where
     let hints = report
         .session_index
         .as_ref()
-        .map(|artifact| read_session_index_hints(&artifact.path))
+        .map(|artifact| read_session_index_hints_confined(&artifact.path, Some(&canonical_home)))
         .transpose()?
         .unwrap_or_default();
     let redactor = Redactor::shared()?;
@@ -155,50 +314,76 @@ where
             break;
         }
         let stable_key = stable_file_key(&artifact.relative_path);
-        let previous = store
-            .get_file_state(&artifact.file_key)?
-            .or(store.get_file_state(&stable_key)?);
-        if let Some(state) = previous.as_ref() {
-            if state.size_bytes == artifact.size_bytes
-                && state.mtime_ns == artifact.mtime_ns as u64
-                && state.byte_offset >= artifact.size_bytes
-                && state.parser_version == CODEX_PARSER_VERSION
-            {
-                continue;
+        let prev_with_sig = store
+            .get_file_state_with_sig(&artifact.file_key)?
+            .or(store.get_file_state_with_sig(&stable_key)?);
+        let previous = prev_with_sig.as_ref().map(|(state, _)| state.clone());
+        let prev_head_sig = prev_with_sig
+            .as_ref()
+            .map(|(_, sig)| sig.clone())
+            .unwrap_or_default();
+        let compressed = artifact.kind == SourceArtifactKind::RolloutZstd;
+        let verified_digest = verify_prefix_digest(
+            &artifact.path,
+            &canonical_home,
+            compressed,
+            artifact.size_bytes,
+            previous.as_ref(),
+            &prev_head_sig,
+        );
+        let identity_matches = verified_digest.is_some();
+        if identity_matches {
+            if let Some(state) = previous.as_ref() {
+                let offset_complete = compressed || state.byte_offset >= artifact.size_bytes;
+                if state.size_bytes == artifact.size_bytes
+                    && state.mtime_ns == artifact.mtime_ns as u64
+                    && offset_complete
+                    && state.parser_version == CODEX_PARSER_VERSION
+                {
+                    continue;
+                }
             }
         }
 
-        let existing = previous
-            .as_ref()
-            .map(|_| store.get_session_summary_by_source(&artifact.relative_path))
-            .transpose()?
-            .flatten();
-        let old_summary = existing.as_ref().map(|(summary, _)| summary.clone());
-        let mut subagents = existing
-            .as_ref()
-            .map(|(_, links)| links.clone())
-            .unwrap_or_default();
+        let old_summary = if identity_matches {
+            previous
+                .as_ref()
+                .map(|_| store.get_session_summary_by_source(&artifact.relative_path))
+                .transpose()?
+                .flatten()
+                .map(|(summary, _)| summary)
+        } else {
+            None
+        };
+        let mut subagents = if identity_matches && previous.is_some() {
+            store.get_session_owner_subagents(&artifact.relative_path)?
+        } else {
+            Vec::new()
+        };
         let mut is_first_chunk = true;
         let has_later_files = file_idx + 1 < total_rollouts;
 
         let stream_res = stream_artifact(
             &artifact,
+            &canonical_home,
             previous.as_ref(),
             old_summary.as_ref(),
+            verified_digest,
+            identity_matches,
             WATCHER_CHUNK_SIZE,
             |parsed, replacing| {
                 if shutdown.is_cancelled() {
                     return Err(CoreError::invalid_argument(SHUTDOWN_SENTINEL));
                 }
-                let session_id = parsed.session_id.clone();
                 let mut summary = merge_summary(
                     old_summary.as_ref(),
                     &parsed.summary,
                     parsed.summary.event_count,
                     replacing,
                 );
-                apply_hint(&mut summary, hints.get(&session_id));
+                apply_hint(&mut summary, hints.get(&parsed.session_id));
                 let redacted_summary = redactor.redact_summary(&summary).0;
+                let summary_id = redacted_summary.id.clone();
                 let redacted_events = parsed
                     .events
                     .iter()
@@ -212,6 +397,9 @@ where
                     .iter()
                     .map(|event| (event.id.clone(), event.summary.clone()))
                     .collect::<Vec<_>>();
+                if replacing && is_first_chunk {
+                    subagents.clear();
+                }
                 merge_subagents(&mut subagents, parsed.subagents);
                 let state = IndexedFileState {
                     file_key: stable_key.clone(),
@@ -228,17 +416,44 @@ where
                     }
                     .to_owned(),
                 };
-                store.upsert_file_batch_with_mode(
-                    &state,
-                    &redacted_summary,
-                    &redacted_events,
-                    &subagents,
-                    &fts_terms,
-                    Some(replacing && is_first_chunk),
-                )?;
+                let stored_head_sig = parsed.prefix_digest.map(PrefixDigest::encode);
+                let replace_flag = replacing && is_first_chunk;
                 let added = u64::from(old_summary.is_none() && is_first_chunk);
                 let chunk_len = redacted_events.len() as u64;
-                progress.record_chunk(added, &session_id, chunk_len, chunk_parse_errors);
+
+                if let Some(actor) = writer {
+                    let commit_shutdown = shutdown.clone();
+                    let subagents_commit = subagents.clone();
+                    actor.run(move |write_store| {
+                        if commit_shutdown.is_cancelled() {
+                            return Err(CoreError::invalid_argument(SHUTDOWN_SENTINEL));
+                        }
+                        write_store.upsert_file_batch_with_head_sig(
+                            &state,
+                            &redacted_summary,
+                            &redacted_events,
+                            &subagents_commit,
+                            &fts_terms,
+                            Some(replace_flag),
+                            stored_head_sig.as_deref(),
+                        )
+                    })?;
+                } else {
+                    if shutdown.is_cancelled() {
+                        return Err(CoreError::invalid_argument(SHUTDOWN_SENTINEL));
+                    }
+                    store.upsert_file_batch_with_head_sig(
+                        &state,
+                        &redacted_summary,
+                        &redacted_events,
+                        &subagents,
+                        &fts_terms,
+                        Some(replace_flag),
+                        stored_head_sig.as_deref(),
+                    )?;
+                }
+
+                progress.record_chunk(added, &summary_id, chunk_len, chunk_parse_errors);
                 if has_later_files && !is_first_chunk {
                     progress.maybe_flush_intermediate();
                 }
@@ -265,10 +480,14 @@ where
     Ok(progress.finish_summary())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stream_artifact<F>(
     artifact: &DiscoveredArtifact,
+    canonical_home: &Path,
     previous: Option<&IndexedFileState>,
     old_summary: Option<&SessionSummary>,
+    verified_digest: Option<PrefixDigest>,
+    identity_matches: bool,
     chunk_size: usize,
     mut on_chunk: F,
 ) -> Result<(), CoreError>
@@ -277,6 +496,7 @@ where
 {
     let is_jsonl = artifact.kind == SourceArtifactKind::RolloutJsonl;
     let can_append = is_jsonl
+        && identity_matches
         && previous.is_some_and(|state| {
             state.parser_version == CODEX_PARSER_VERSION && artifact.size_bytes >= state.byte_offset
         });
@@ -284,8 +504,10 @@ where
         let state = previous.ok_or_else(|| CoreError::invalid_argument("missing rollout state"))?;
         let initial_id = old_summary.map(|summary| summary.id.as_str());
         let event_count = old_summary.map_or(0, |summary| summary.event_count);
-        return parse_rollout_incremental_chunked(
+        return parse_rollout_incremental_chunked_confined(
             &artifact.path,
+            Some(canonical_home),
+            verified_digest,
             &artifact.relative_path,
             initial_id,
             state.byte_offset,
@@ -296,8 +518,10 @@ where
             |chunk| on_chunk(chunk, false),
         );
     }
-    parse_rollout_incremental_chunked(
+    parse_rollout_incremental_chunked_confined(
         &artifact.path,
+        Some(canonical_home),
+        None,
         &artifact.relative_path,
         None,
         0,
@@ -423,6 +647,47 @@ fn stable_file_key(relative_path: &str) -> String {
     format!("path:{relative_path}")
 }
 
+fn verify_prefix_digest(
+    path: &Path,
+    canonical_home: &Path,
+    compressed: bool,
+    actual_size: u64,
+    previous: Option<&IndexedFileState>,
+    prev_head_sig: &str,
+) -> Option<PrefixDigest> {
+    let Some(state) = previous else {
+        return Some(PrefixDigest::new(compressed));
+    };
+    if compressed && actual_size == 0 {
+        return Some(PrefixDigest::new(true));
+    }
+    if !compressed && state.byte_offset == 0 {
+        return Some(PrefixDigest::new(false));
+    }
+    let expected = PrefixDigest::decode(prev_head_sig)?;
+    if expected.compressed != compressed {
+        return None;
+    }
+    let expected_limit = if compressed {
+        actual_size
+    } else {
+        if actual_size < expected.bytes_hashed || expected.bytes_hashed != state.byte_offset {
+            return None;
+        }
+        expected.bytes_hashed
+    };
+    if expected.bytes_hashed != expected_limit {
+        return None;
+    }
+    let actual =
+        compute_file_prefix_digest(path, Some(canonical_home), compressed, expected_limit)?;
+    if actual == expected {
+        Some(actual)
+    } else {
+        None
+    }
+}
+
 fn is_archive_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -450,10 +715,13 @@ impl Default for WatcherConfig {
     }
 }
 
-/// A cancellation primitive backed by a Tokio watch channel.
+/// A lock-free cancellation primitive backed by an atomic flag, Tokio `Notify`,
+/// and a worker-thread `Condvar` signal.
 #[derive(Clone)]
 pub struct ShutdownToken {
-    sender: watch::Sender<bool>,
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+    signal: Arc<(Mutex<bool>, Condvar)>,
 }
 impl Default for ShutdownToken {
     fn default() -> Self {
@@ -463,24 +731,105 @@ impl Default for ShutdownToken {
 
 impl ShutdownToken {
     pub fn new() -> Self {
-        let (sender, _) = watch::channel(false);
-        Self { sender }
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(Notify::new()),
+            signal: Arc::new((Mutex::new(false), Condvar::new())),
+        }
     }
     pub fn cancel(&self) {
-        let _ = self.sender.send(true);
+        self.cancelled.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+        if let Ok(mut stopped) = self.signal.0.lock() {
+            *stopped = true;
+            self.signal.1.notify_all();
+        }
     }
     pub fn is_cancelled(&self) -> bool {
-        *self.sender.borrow()
+        self.cancelled.load(Ordering::Acquire)
     }
     pub async fn cancelled(&self) {
-        if self.is_cancelled() {
-            return;
-        }
-        let mut receiver = self.sender.subscribe();
-        while receiver.changed().await.is_ok() {
-            if *receiver.borrow() {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
                 return;
             }
+            notified.await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct WatcherSignals {
+    state: Mutex<WatcherSignalState>,
+    cvar: Condvar,
+}
+
+#[derive(Default)]
+struct WatcherSignalState {
+    dirty: bool,
+    closed: bool,
+}
+
+impl WatcherSignals {
+    fn mark_dirty(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.dirty = true;
+            self.cvar.notify_all();
+        }
+    }
+
+    fn close(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.closed = true;
+            self.cvar.notify_all();
+        }
+    }
+
+    fn wait_poll_or_dirty(&self, timeout: Duration, shutdown: &ShutdownToken) -> Option<bool> {
+        let Ok(mut state) = self.state.lock() else {
+            return None;
+        };
+        if shutdown.is_cancelled() || state.closed {
+            return None;
+        }
+        if state.dirty {
+            state.dirty = false;
+            return Some(true);
+        }
+        let (mut next, _) = self.cvar.wait_timeout(state, timeout).ok()?;
+        if shutdown.is_cancelled() || next.closed {
+            return None;
+        }
+        let dirty = std::mem::take(&mut next.dirty);
+        Some(dirty)
+    }
+
+    fn debounce(&self, delay: Duration, shutdown: &ShutdownToken) -> bool {
+        let deadline = Instant::now() + delay;
+        loop {
+            if shutdown.is_cancelled() {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return !shutdown.is_cancelled();
+            }
+            let remaining = deadline - now;
+            let Ok(state) = self.state.lock() else {
+                return false;
+            };
+            if state.closed || shutdown.is_cancelled() {
+                return false;
+            }
+            let (mut next, _) = match self.cvar.wait_timeout(state, remaining) {
+                Ok(pair) => pair,
+                Err(_) => return false,
+            };
+            if next.closed || shutdown.is_cancelled() {
+                return false;
+            }
+            next.dirty = false;
         }
     }
 }
@@ -488,13 +837,8 @@ impl ShutdownToken {
 /// A running archive synchronization task and its bounded update stream.
 pub struct ArchiveWatcher {
     shutdown: ShutdownToken,
-    trigger: mpsc::Sender<WatchSignal>,
-    task: Option<JoinHandle<()>>,
-}
-#[derive(Debug, Clone, Copy)]
-enum WatchSignal {
-    Dirty,
-    Poll,
+    signals: Arc<WatcherSignals>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl ArchiveWatcher {
@@ -502,6 +846,15 @@ impl ArchiveWatcher {
         codex_home: PathBuf,
         db_path: PathBuf,
         config: WatcherConfig,
+    ) -> Result<(Self, mpsc::Receiver<ArchiveUpdateBatch>), CoreError> {
+        Self::start_with_writer(codex_home, db_path, config, None).await
+    }
+
+    pub async fn start_with_writer(
+        codex_home: PathBuf,
+        db_path: PathBuf,
+        config: WatcherConfig,
+        writer: Option<Arc<DbWriteActor>>,
     ) -> Result<(Self, mpsc::Receiver<ArchiveUpdateBatch>), CoreError> {
         if config.channel_capacity == 0 {
             return Err(CoreError::invalid_argument(
@@ -514,12 +867,12 @@ impl ArchiveWatcher {
             ));
         }
         let (updates_tx, updates_rx) = mpsc::channel(config.channel_capacity);
-        let (trigger_tx, trigger_rx) = mpsc::channel(config.channel_capacity);
-        let callback_tx = trigger_tx.clone();
+        let signals = Arc::new(WatcherSignals::default());
+        let callback_signals = Arc::clone(&signals);
         let mut filesystem_watcher =
             notify::recommended_watcher(move |result: Result<Event, notify::Error>| {
                 if result.is_ok_and(|event| event.paths.iter().any(|path| is_archive_path(path))) {
-                    let _ = callback_tx.try_send(WatchSignal::Dirty);
+                    callback_signals.mark_dirty();
                 }
             })
             .map_err(|error| {
@@ -528,170 +881,203 @@ impl ArchiveWatcher {
         filesystem_watcher
             .watch(&codex_home, RecursiveMode::Recursive)
             .map_err(|error| CoreError::database(format!("watch archive failed: {error}")))?;
+
         let shutdown = ShutdownToken::new();
-        let task_shutdown = shutdown.clone();
-        let task = tokio::spawn(run_watcher_task(
-            codex_home,
-            db_path,
-            config,
-            filesystem_watcher,
-            trigger_rx,
-            updates_tx,
-            task_shutdown,
-        ));
+        let worker_shutdown = shutdown.clone();
+        let worker_signals = Arc::clone(&signals);
+        let worker = thread::Builder::new()
+            .name("asv-archive-watcher".to_owned())
+            .spawn(move || {
+                run_watcher_worker(
+                    codex_home,
+                    db_path,
+                    config,
+                    filesystem_watcher,
+                    worker_signals,
+                    updates_tx,
+                    worker_shutdown,
+                    writer,
+                );
+            })
+            .map_err(|error| {
+                CoreError::database(format!("spawn archive watcher thread failed: {error}"))
+            })?;
+
         Ok((
             Self {
                 shutdown,
-                trigger: trigger_tx,
-                task: Some(task),
+                signals,
+                worker: Some(worker),
             },
             updates_rx,
         ))
     }
+
     pub fn trigger_rescan(&self) -> Result<(), CoreError> {
-        self.trigger
-            .try_send(WatchSignal::Dirty)
-            .map_err(|error| CoreError::database(format!("trigger archive rescan failed: {error}")))
+        if self.shutdown.is_cancelled() {
+            return Err(CoreError::database(
+                "trigger archive rescan failed: watcher already shut down",
+            ));
+        }
+        self.signals.mark_dirty();
+        Ok(())
     }
-    pub async fn shutdown(self) -> Result<(), CoreError> {
-        let ArchiveWatcher { shutdown, task, .. } = self;
-        shutdown.cancel();
-        if let Some(mut task) = task {
-            match tokio::time::timeout(Duration::from_millis(250), &mut task).await {
-                Ok(result) => result.map_err(|error| {
-                    CoreError::database(format!("join archive watcher failed: {error}"))
-                })?,
-                Err(_) => {
-                    task.abort();
-                    let _ = task.await;
-                }
-            }
+
+    pub async fn shutdown(mut self) -> Result<(), CoreError> {
+        self.shutdown.cancel();
+        self.signals.close();
+        if let Some(worker) = self.worker.take() {
+            tokio::task::spawn_blocking(move || worker.join())
+                .await
+                .map_err(|error| {
+                    CoreError::database(format!("join archive watcher task failed: {error}"))
+                })?
+                .map_err(|_| CoreError::database("archive watcher thread panicked"))?;
         }
         Ok(())
     }
 
-    pub fn shutdown_blocking(self) -> Result<(), CoreError> {
-        let ArchiveWatcher { shutdown, task, .. } = self;
-        shutdown.cancel();
-        let Some(task) = task else {
-            return Ok(());
-        };
-        task.abort();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            if matches!(
-                handle.runtime_flavor(),
-                tokio::runtime::RuntimeFlavor::CurrentThread
-            ) {
-                return Ok(());
-            }
-            tokio::task::block_in_place(|| handle.block_on(task)).map_err(|error| {
-                CoreError::database(format!("join archive watcher failed: {error}"))
-            })?;
-        } else {
-            let runtime = tokio::runtime::Runtime::new().map_err(|error| {
-                CoreError::database(format!("create shutdown runtime failed: {error}"))
-            })?;
-            runtime.block_on(task).map_err(|error| {
-                CoreError::database(format!("join archive watcher failed: {error}"))
-            })?;
+    pub fn shutdown_blocking(mut self) -> Result<(), CoreError> {
+        self.shutdown.cancel();
+        self.signals.close();
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| CoreError::database("archive watcher thread panicked"))?;
         }
         Ok(())
     }
 }
 
-async fn run_watcher_task(
+impl Drop for ArchiveWatcher {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+        self.signals.close();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn send_batch_cancellable(
+    tx: &mpsc::Sender<ArchiveUpdateBatch>,
+    batch: ArchiveUpdateBatch,
+    shutdown: &ShutdownToken,
+) {
+    let mut pending = batch;
+    loop {
+        match tx.try_send(pending) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Full(returned)) => {
+                if shutdown.is_cancelled() {
+                    return;
+                }
+                pending = returned;
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return,
+        }
+    }
+}
+
+fn idle_batch() -> ArchiveUpdateBatch {
+    ArchiveUpdateBatch {
+        added_sessions: 0,
+        updated_session_ids: Vec::new(),
+        new_events: 0,
+        parse_errors: 0,
+        indexing_in_progress: false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_watcher_worker(
     codex_home: PathBuf,
     db_path: PathBuf,
     config: WatcherConfig,
-    _filesystem_watcher: RecommendedWatcher,
-    mut trigger_rx: mpsc::Receiver<WatchSignal>,
+    filesystem_watcher: RecommendedWatcher,
+    signals: Arc<WatcherSignals>,
     updates_tx: mpsc::Sender<ArchiveUpdateBatch>,
     shutdown: ShutdownToken,
+    writer: Option<Arc<DbWriteActor>>,
 ) {
-    let home_for_initial = codex_home.clone();
-    let initial_shutdown = shutdown.clone();
-    let tx_for_initial = updates_tx.clone();
-    let initial_result = tokio::task::spawn_blocking(move || {
-        let mut store = IndexStore::open(&db_path, CODEX_PARSER_VERSION)?;
-        sync_codex_home_streaming(&home_for_initial, &mut store, &initial_shutdown, |batch| {
-            if !initial_shutdown.is_cancelled() {
-                let _ = tx_for_initial.blocking_send(batch);
-            }
-        })?;
-        Ok::<_, CoreError>(store)
-    })
-    .await;
-
-    let mut store = match initial_result {
-        Ok(Ok(store)) => store,
-        Ok(Err(error)) => {
-            tracing::warn!("initial background sync failed: {error}");
-            let _ = updates_tx
-                .send(ArchiveUpdateBatch {
-                    added_sessions: 0,
-                    updated_session_ids: Vec::new(),
-                    new_events: 0,
-                    parse_errors: 0,
-                    indexing_in_progress: false,
-                })
-                .await;
-            return;
-        }
+    let _fs_watch_guard = filesystem_watcher;
+    let mut store = match if writer.is_some() {
+        IndexStore::open_read_only(&db_path, CODEX_PARSER_VERSION)
+    } else {
+        IndexStore::open(&db_path, CODEX_PARSER_VERSION)
+    } {
+        Ok(store) => store,
         Err(error) => {
-            tracing::warn!("initial background sync task panicked/cancelled: {error}");
+            tracing::warn!("open archive store failed: {error}");
+            if !shutdown.is_cancelled() {
+                send_batch_cancellable(&updates_tx, idle_batch(), &shutdown);
+            }
             return;
         }
     };
 
-    if shutdown.is_cancelled() {
+    let mut sent_idle = false;
+    let initial_result = sync_codex_home_streaming_with_writer(
+        &codex_home,
+        &mut store,
+        &shutdown,
+        writer.as_ref(),
+        |batch| {
+            if !batch.indexing_in_progress {
+                sent_idle = true;
+            }
+            send_batch_cancellable(&updates_tx, batch, &shutdown);
+        },
+    );
+
+    if let Err(error) = initial_result {
+        tracing::warn!("initial background sync failed: {error}");
+        if !shutdown.is_cancelled() {
+            send_batch_cancellable(&updates_tx, idle_batch(), &shutdown);
+        }
         return;
     }
 
-    let mut poll = tokio::time::interval(config.poll_fallback);
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        let signal = tokio::select! {
-            biased;
-            _ = shutdown.cancelled() => break,
-            signal = trigger_rx.recv() => match signal { Some(value) => value, None => break },
-            _ = poll.tick() => WatchSignal::Poll,
-        };
-        if matches!(signal, WatchSignal::Dirty) {
-            let debounce = tokio::time::sleep(config.debounce);
-            tokio::pin!(debounce);
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = shutdown.cancelled() => return,
-                    _ = &mut debounce => break,
-                    signal = trigger_rx.recv() => if signal.is_none() { return; },
-                }
-            }
-            while trigger_rx.try_recv().is_ok() {}
+    if !sent_idle && !shutdown.is_cancelled() {
+        send_batch_cancellable(&updates_tx, idle_batch(), &shutdown);
+    }
+
+    while let Some(dirty) = signals.wait_poll_or_dirty(config.poll_fallback, &shutdown) {
+        if shutdown.is_cancelled() {
+            break;
         }
-        let home = codex_home.clone();
-        let sync_shutdown = shutdown.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let batch = sync_codex_home_streaming(&home, &mut store, &sync_shutdown, |_| {});
-            (store, batch)
-        })
-        .await;
-        let (returned_store, batch) = match result {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!("archive sync task failed: {error}");
-                return;
-            }
-        };
-        store = returned_store;
-        match batch {
-            Ok(batch) if batch.new_events > 0 || !batch.updated_session_ids.is_empty() => {
-                if updates_tx.send(batch).await.is_err() {
-                    return;
+        if dirty && !signals.debounce(config.debounce, &shutdown) {
+            break;
+        }
+        if shutdown.is_cancelled() {
+            break;
+        }
+
+        let batch_result = sync_codex_home_streaming_with_writer(
+            &codex_home,
+            &mut store,
+            &shutdown,
+            writer.as_ref(),
+            |chunk| {
+                if chunk.indexing_in_progress
+                    && (chunk.new_events > 0 || !chunk.updated_session_ids.is_empty())
+                {
+                    send_batch_cancellable(&updates_tx, chunk, &shutdown);
                 }
+            },
+        );
+        match batch_result {
+            Ok(batch) if batch.new_events > 0 || !batch.updated_session_ids.is_empty() => {
+                send_batch_cancellable(&updates_tx, batch, &shutdown);
             }
             Ok(_) => {}
-            Err(error) => tracing::warn!("archive sync failed: {error}"),
+            Err(error) => {
+                tracing::warn!("archive sync failed: {error}");
+                if !shutdown.is_cancelled() {
+                    send_batch_cancellable(&updates_tx, idle_batch(), &shutdown);
+                }
+            }
         }
     }
 }

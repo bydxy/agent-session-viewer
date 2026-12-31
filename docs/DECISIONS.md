@@ -18,12 +18,12 @@
 - **决策**：`CODEX_HOME` 下所有文件严格只读；本地维护物理隔离的 SQLite 索引库（启用 WAL），记录 `file_id`、`mtime_ns`、`byte_offset`、`last_line` 与 `parser_version`；`events_fts` 配置 `content=''`、`detail='none'` 仅保存倒排索引，命中后回读原始文件偏移上下文；删除数据库可 100% 重建。
 - **权衡**：搜索命中摘要展示增加一次极轻量的局部文件 seek 读取（仅读取命中行周围片段），换取索引库体积大幅缩小、入库更快以及彻底杜绝数据库与源日志状态漂移。
 
-## ADR-003：Canonical Event Model 解耦多端 + 2D 默认时间线与可插拔 3D 视图
+## ADR-003：Canonical Event Model 解耦多端与纯二维视图
 
-- **状态**：已采纳（阶段 1 冻结）
-- **背景**：桌面客户端、CLI 与本地 Web 端需要展示一致的事件语义，同时需要支持未知 Codex 事件的平滑降级以及未来 3D 空间视图扩展。
-- **决策**：所有客户端共享 `agent-core` 输出的 `CanonicalEvent` 契约，保留 `source { file, line, byte_offset }`、`compatibility` 状态与脱敏后的 `raw`；主界面以高密度 **2D 时间线** 作为默认视图，3D 视图作为按需懒加载的可选图层消费同一只读事件流。
-- **权衡**：前端不承担原始日志解析逻辑，减少了跨端解析分歧；可选 3D 依赖通过动态 `import()` 隔离，不拖累桌面默认首屏启动与无 WebGL 环境可用性。
+- **状态**：已废止旧版空间视图条款，已采纳纯二维基线
+- **背景**：桌面客户端、CLI 与本地 Web 端需要展示一致的事件语义，并在低资源环境中保持稳定的排障体验。
+- **决策**：所有客户端共享 `agent-core` 输出的 `CanonicalEvent` 契约，保留 `source { file, line, byte_offset }`、`compatibility` 状态与脱敏后的 `raw`。时间线、流程、泳道、瀑布和统计分析统一使用二维 SVG/Canvas，不保留空间渲染入口。
+- **权衡**：前端不承担原始日志解析逻辑，减少跨端解析分歧，并避免额外图形运行时带来的内存和兼容性负担。
 
 ## ADR-004：克制高密度的桌面 Design System 与自建 `--asv-*` Token 体系
 

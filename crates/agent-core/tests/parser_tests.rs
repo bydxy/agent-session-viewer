@@ -114,6 +114,63 @@ fn links_subagents_and_reads_index_hints() {
 }
 
 #[test]
+fn reads_session_index_aliases_and_nested_rollout_metadata() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("session_index.jsonl");
+    fs::write(
+        &path,
+        concat!(
+            "{\"id\":\"alias-id\",\"thread_name\":\"Alias title\",\"created_at\":\"2026-05-01T10:00:00Z\",\"updated_at\":\"2026-05-01T10:05:00Z\",\"workdir\":\"/work/alias\",\"rollout\":{\"path\":\"sessions/2026/05/01/rollout-alias.jsonl\"}}\n",
+            "{\"session_id\":\"canonical-id\",\"title\":\"Canonical\",\"cwd\":\"/work/canonical\"}\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+
+    let hints = read_session_index_hints(&path).unwrap();
+    let alias = hints.get("alias-id").expect("alias id should be indexed");
+    assert_eq!(alias.title.as_deref(), Some("Alias title"));
+    assert_eq!(alias.cwd.as_deref(), Some("/work/alias"));
+    assert_eq!(
+        alias.rollout_path.as_deref(),
+        Some("sessions/2026/05/01/rollout-alias.jsonl")
+    );
+    assert_eq!(hints["canonical-id"].title.as_deref(), Some("Canonical"));
+}
+
+#[test]
+fn parses_legacy_top_level_records_without_payload_wrapper() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("legacy.jsonl");
+    fs::write(
+        &path,
+        concat!(
+            "{\"type\":\"session_meta\",\"id\":\"legacy-session\",\"cwd\":\"/work/legacy\",\"model\":\"gpt-legacy\"}\n",
+            "{\"type\":\"message\",\"role\":\"user\",\"content\":\"inspect this\"}\n",
+            "{\"type\":\"function_call\",\"call_id\":\"legacy-call\",\"name\":\"shell\",\"arguments\":\"echo ok\"}\n",
+            "{\"type\":\"function_call_output\",\"call_id\":\"legacy-call\",\"exit_code\":0,\"output\":\"ok\"}\n",
+            "{\"type\":\"task_complete\",\"status\":\"completed\"}\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+
+    let batch = parse_rollout_file(&path, "legacy.jsonl").unwrap();
+    assert_eq!(batch.session_id, "legacy-session");
+    assert_eq!(batch.summary.cwd_display, "/work/legacy");
+    assert_eq!(batch.summary.model.as_deref(), Some("gpt-legacy"));
+    assert_eq!(batch.summary.tool_calls, 1);
+    assert_eq!(batch.summary.status, SessionStatus::Completed);
+    assert!(batch.events.iter().any(|event| {
+        event.payload_type.as_deref() == Some("message") && event.summary.contains("inspect this")
+    }));
+    assert!(batch.events.iter().any(|event| {
+        event.payload_type.as_deref() == Some("function_call_output")
+            && event.status != agent_core::model::EventStatus::Error
+    }));
+}
+
+#[test]
 fn incremental_append_uses_exact_offsets() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("rollout.jsonl");
@@ -297,4 +354,31 @@ fn parse_rollout_incremental_chunked_matches_batch_parse_and_bounds_chunk_size()
     assert_eq!(last.next_byte_offset, expected.next_byte_offset);
     assert_eq!(last.next_line_number, expected.next_line_number);
     assert_eq!(last.pending_partial, expected.pending_partial);
+}
+
+#[test]
+fn truncated_zstd_archive_returns_error_instead_of_committing_partial_data() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("truncated.jsonl.zst");
+    let raw = "{\"type\":\"session_meta\",\"timestamp\":\"2026-05-01T11:00:00Z\",\"payload\":{\"id\":\"sess-zst-trunc\"}}\n{\"type\":\"response_item\",\"timestamp\":\"2026-05-01T11:00:01Z\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n";
+    let mut encoded = zstd::stream::encode_all(raw.as_bytes(), 3).expect("compress");
+    // Drop the trailing frame bytes so decoding fails at EOF drain after reading lines.
+    encoded.truncate(encoded.len().saturating_sub(4));
+    fs::write(&path, encoded).unwrap();
+
+    let res = agent_core::parser::parse_rollout_incremental_chunked(
+        &path,
+        "sessions/truncated.jsonl.zst",
+        None,
+        0,
+        0,
+        0,
+        true,
+        128,
+        |_| Ok(()),
+    );
+    assert!(
+        res.is_err(),
+        "truncated zst archive must surface decode error"
+    );
 }

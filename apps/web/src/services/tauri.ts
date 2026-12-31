@@ -1,5 +1,6 @@
 import type {
   AppStateDto,
+  AppDiagnostics,
   ArchiveUpdateBatch,
   CanonicalEvent,
   ExportPreview,
@@ -37,6 +38,7 @@ const validateDetail = (value: SessionDetailPage): SessionDetailPage => {
 
 export const createTauriSessionViewerClient = (runtime: TauriRuntimeInternals): SessionViewerClient => ({
   getAppState: (signal) => invokeWithSignal<AppStateDto>(runtime, 'get_app_state', undefined, signal),
+  getSourceDiagnostics: async (signal) => (await invokeWithSignal<AppStateDto>(runtime, 'get_app_state', undefined, signal)).diagnostics as AppDiagnostics,
   listSessions: (params: ListSessionsParams = {}, signal) => invokeWithSignal<ListSessionsResult>(runtime, 'list_sessions', params, signal),
   getSessionDetail: async (params: GetSessionDetailParams, signal) => validateDetail(await invokeWithSignal<SessionDetailPage>(runtime, 'get_session_detail', params, signal)),
   getEventRaw: (sessionId: string, eventId: string, signal) => invokeWithSignal<JsonValue>(runtime, 'get_event_raw', { session_id: sessionId, event_id: eventId }, signal),

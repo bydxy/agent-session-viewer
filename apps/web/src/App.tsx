@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Dialog, Drawer, Icon, Tabs, Toast, Toolbar } from '@asv/ui';
 import { createInMemorySessionViewerClient, createSessionViewerClient } from './services';
 import type { SessionViewerClient } from './services';
@@ -12,11 +12,31 @@ import { EventInspectorPanel } from './features/inspector';
 import { AnalyticsDashboard } from './features/analytics';
 import { SettingsDialog } from './features/settings';
 import { ExportPreviewDialog } from './features/export';
-import { Timeline3DView } from './features/view3d';
 import { LanguageProvider, translate, type MessageKey } from './i18n';
 import './App.css';
 
-export type WorkspaceView = 'timeline' | 'agents' | 'analytics' | 'view3d';
+const LazyFlowGraphView = lazy(() =>
+  import('./features/visualizations').then((mod) => ({ default: mod.FlowGraphView })),
+);
+const LazySwimlaneView = lazy(() =>
+  import('./features/visualizations').then((mod) => ({ default: mod.SwimlaneView })),
+);
+const LazyWaterfallView = lazy(() =>
+  import('./features/visualizations').then((mod) => ({ default: mod.WaterfallView })),
+);
+const LazyFileChangesView = lazy(() =>
+  import('./features/visualizations').then((mod) => ({ default: mod.FileChangesView })),
+);
+const LazyActivityView = lazy(() =>
+  import('./features/visualizations').then((mod) => ({ default: mod.ActivityView })),
+);
+const LazyComponentGallery = lazy(() =>
+  import('./features/gallery').then((mod) => ({ default: mod.ComponentGallery })),
+);
+
+export type WorkspaceView = 'timeline' | 'agents' | 'analytics' | 'flow' | 'swimlanes' | 'waterfall' | 'files' | 'activity' | 'gallery';
+
+const DETAIL_PAGE_LIMIT = 500;
 
 export interface AppProps {
   client?: SessionViewerClient;
@@ -241,7 +261,7 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
   }, [setInspectorWidth]);
 
   const detailParams = useMemo(
-    () => (selectedSessionId ? { session_id: selectedSessionId, offset: detailOffset, limit: 120 } : null),
+    () => (selectedSessionId ? { session_id: selectedSessionId, offset: detailOffset, limit: DETAIL_PAGE_LIMIT } : null),
     [selectedSessionId, detailOffset],
   );
 
@@ -361,6 +381,14 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
     setToast({ message: t('refresh'), kind: 'info' });
   }, [client, refetchDetail, refetchStats, t]);
 
+  const handleLoadEventRaw = useCallback(
+    (sessionId: string, eventId: string) =>
+      client
+        ? client.getEventRaw(sessionId, eventId)
+        : Promise.reject(new Error(t('localBackendRequired'))),
+    [client, t],
+  );
+
   const handleEscape = useCallback(() => {
     if (exportOpen) { setExportOpen(false); return; }
     if (settingsOpen) { setSettingsOpen(false); return; }
@@ -453,7 +481,12 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
     { id: 'timeline', label: t('navTimeline') },
     { id: 'agents', label: t('navAgents') },
     { id: 'analytics', label: t('navAnalytics') },
-    { id: 'view3d', label: t('navView3d') },
+    { id: 'flow', label: t('navFlow') },
+    { id: 'swimlanes', label: t('navLanes') },
+    { id: 'waterfall', label: t('navWaterfall') },
+    { id: 'files', label: t('navFiles') },
+    { id: 'activity', label: t('navActivity') },
+    { id: 'gallery', label: t('navGallery') },
   ];
 
   const handleJump = (sessionId: string, eventId: string): void => {
@@ -482,8 +515,10 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
           {activeSession ? <span className="asv-toolbar-breadcrumb" title={activeSession.title}>{activeSession.title}</span> : null}
           {sampleMode ? <span className="asv-sample-pill">{t('sampleFixturePreview')}</span> : null}
         </div>
-        <div className="asv-toolbar-right">
+        <div className="asv-toolbar-views">
           <Tabs items={viewItems} value={view} onChange={(next) => setView(next as WorkspaceView)} />
+        </div>
+        <div className="asv-toolbar-right">
           <Button size="sm" variant="secondary" onClick={() => setSearchOpen(true)} aria-label={t('globalSearchAria')}>
             <Icon name="search" size={14} />
             <span>{t('search')}</span>
@@ -529,8 +564,9 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
                   hasMore={detailQuery.data?.has_more ?? false}
                   offset={detailOffset}
                   selectedEventId={selectedEvent?.id ?? null}
-                  onLoadOlder={() => setDetailOffset((current) => Math.max(0, current - 120))}
-                  onLoadMore={() => setDetailOffset((current) => current + 120)}
+                  onLoadOlder={() => setDetailOffset((current) => Math.max(0, current - DETAIL_PAGE_LIMIT))}
+                  onLoadMore={() => setDetailOffset((current) => current + DETAIL_PAGE_LIMIT)}
+                  onLoadEventRaw={handleLoadEventRaw}
                   onSelectEvent={(event) => {
                     setSelectedEvent(event);
                     setInspectorOpen(true);
@@ -585,27 +621,13 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
               />
             ) : null}
 
-            {view === 'view3d' ? (
-              selectedSessionId ? (
-                <Timeline3DView
-                  events={loadedEvents}
-                  selectedEventId={selectedEvent?.id ?? null}
-                  onSelectEvent={(eventId) => {
-                    const matched = loadedEvents.find((item) => item.id === eventId);
-                    if (matched) {
-                      setSelectedEvent(matched);
-                      setInspectorOpen(true);
-                    }
-                  }}
-                  onFallbackTo2D={() => setView('timeline')}
-                />
-              ) : (
-                <section className="asv-empty-center">
-                  <h2>{t('noSessionSelected')}</h2>
-                  <p>{t('noSessionSelected3D')}</p>
-                </section>
-              )
-            ) : null}
+            {view === 'flow' ? <Suspense fallback={<section className="asv-empty-center"><p>{t('loadingSessions')}</p></section>}><LazyFlowGraphView events={loadedEvents} onSelectEvent={(eventId) => { const event = loadedEvents.find((item) => item.id === eventId); if (event) { setSelectedEvent(event); setInspectorOpen(true); } }} /></Suspense> : null}
+            {view === 'swimlanes' ? <Suspense fallback={<section className="asv-empty-center"><p>{t('loadingSessions')}</p></section>}><LazySwimlaneView events={loadedEvents} onSelectEvent={(eventId) => { const event = loadedEvents.find((item) => item.id === eventId); if (event) { setSelectedEvent(event); setInspectorOpen(true); } }} /></Suspense> : null}
+            {view === 'waterfall' ? <Suspense fallback={<section className="asv-empty-center"><p>{t('loadingSessions')}</p></section>}><LazyWaterfallView events={loadedEvents} onSelectEvent={(eventId) => { const event = loadedEvents.find((item) => item.id === eventId); if (event) { setSelectedEvent(event); setInspectorOpen(true); } }} /></Suspense> : null}
+            {view === 'files' ? <Suspense fallback={<section className="asv-empty-center"><p>{t('loadingSessions')}</p></section>}><LazyFileChangesView events={loadedEvents} onSelectEvent={(eventId) => { const event = loadedEvents.find((item) => item.id === eventId); if (event) { setSelectedEvent(event); setInspectorOpen(true); } }} /></Suspense> : null}
+            {view === 'activity' ? <Suspense fallback={<section className="asv-empty-center"><p>{t('loadingSessions')}</p></section>}><LazyActivityView events={loadedEvents} onSelectEvent={(eventId) => { const event = loadedEvents.find((item) => item.id === eventId); if (event) { setSelectedEvent(event); setInspectorOpen(true); } }} /></Suspense> : null}
+            {view === 'gallery' ? <Suspense fallback={<section className="asv-empty-center"><p>{t('loadingSessions')}</p></section>}><LazyComponentGallery /></Suspense> : null}
+
           </div>
         </main>
 
@@ -692,6 +714,17 @@ export function App({ client: injectedClient }: AppProps = {}): React.JSX.Elemen
           onExported={() => setToast({ message: t('toastExported'), kind: 'success' })}
         />
       ) : null}
+
+      <footer className="asv-status-bar" aria-label={t('readOnlyLabel')}>
+        <button type="button" className="asv-status-source" onClick={() => setSettingsOpen(true)} title={appState?.codex_home_display ?? t('diagnosticsUnavailable')}>
+          <span className={`asv-status-dot${appState?.diagnostics.last_error ? ' is-error' : appState?.indexing_in_progress ? ' is-running' : ''}`} aria-hidden="true" />
+          <span>{appState?.indexing_in_progress ? t('indexingBackgroundTitle') : t('readOnlyLabel')}</span>
+        </button>
+        <span>{t('diagIndexedSessions')}: {appState?.diagnostics.indexed_sessions ?? 0}</span>
+        <span>{t('diagIndexedEvents')}: {appState?.diagnostics.indexed_events ?? 0}</span>
+        <span className="asv-status-spacer" />
+        <span>{t('readOnlyStayLocal')}</span>
+      </footer>
 
       {toast ? <Toast message={toast.message} kind={toast.kind} onClose={() => setToast(null)} /> : null}
     </div>

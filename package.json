@@ -1,6 +1,6 @@
 {
     "name": "agent-session-viewer",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "private": true,
     "description": "Local-first Codex session viewer for persisted logs, tool-call traces, and engineering records.",
     "license": "MIT",

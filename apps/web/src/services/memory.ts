@@ -1,5 +1,6 @@
 import type {
   AppStateDto,
+  AppDiagnostics,
   ArchiveUpdateBatch,
   ExportPreview,
   ExportSessionParams,
@@ -41,6 +42,7 @@ export const createInMemorySessionViewerClient = (seed: InMemorySessionViewerSee
 
   return {
     getAppState: async () => appState,
+    getSourceDiagnostics: async (): Promise<AppDiagnostics> => appState.diagnostics,
     listSessions: async (params: ListSessionsParams = {}): Promise<ListSessionsResult> => {
       const query = params.query?.toLowerCase() ?? '';
       const filtered = sessions.filter((session) => (!params.filter || session.status === params.filter) && (!query || session.title.toLowerCase().includes(query) || session.id.toLowerCase().includes(query)));

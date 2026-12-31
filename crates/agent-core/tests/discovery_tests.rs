@@ -30,6 +30,15 @@ fn resolves_codex_home_in_documented_precedence_order() {
     let home = temp.path().join("home");
     let userprofile = temp.path().join("profile");
 
+    for path in [
+        explicit.clone(),
+        env_root.clone(),
+        home.join(".codex"),
+        userprofile.join(".codex"),
+    ] {
+        fs::create_dir_all(path).expect("candidate codex directory should be created");
+    }
+
     let resolved = resolve_codex_home(&make_env(
         Some(&explicit),
         Some(&env_root),
@@ -162,6 +171,50 @@ fn discovers_rollouts_metadata_and_preserves_source_files() {
 }
 
 #[test]
+fn discovers_rollouts_from_archived_sessions() {
+    let temp = TempDir::new().expect("temp directory should be created");
+    let root = temp.path().join("codex-home");
+    fs::create_dir_all(root.join("sessions")).expect("sessions directory should be created");
+    let archived = root.join("archived_sessions").join("2026").join("12");
+    fs::create_dir_all(&archived).expect("archived directory should be created");
+    fs::write(archived.join("archived.jsonl"), b"{}\n")
+        .expect("archived rollout should be written");
+
+    let report = discover_sources(&root).expect("archived source discovery should succeed");
+
+    assert_eq!(report.rollouts.len(), 1);
+    assert_eq!(
+        report.rollouts[0].relative_path,
+        "archived_sessions/2026/12/archived.jsonl"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn skips_bad_symlink_and_continues_scanning_other_rollouts() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new().expect("temp directory should be created");
+    let root = temp.path().join("codex-home");
+    let sessions = root.join("sessions");
+    fs::create_dir_all(&sessions).expect("sessions directory should be created");
+    fs::write(sessions.join("valid.jsonl"), b"{}\n").expect("valid rollout should be written");
+    symlink(
+        temp.path().join("outside.jsonl"),
+        sessions.join("bad-link.jsonl"),
+    )
+    .expect("bad symlink should be created");
+
+    let report = discover_sources(&root).expect("bad links must not abort discovery");
+
+    assert_eq!(report.rollouts.len(), 1);
+    assert!(report
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("symlink")));
+}
+
+#[test]
 fn missing_sessions_directory_is_reported_as_a_warning() {
     let temp = TempDir::new().expect("temp directory should be created");
     let root = temp.path().join("empty-home");
@@ -192,6 +245,19 @@ fn file_root_returns_an_error() {
 
     let error = discover_sources(&file_root).expect_err("a file cannot be a discovery root");
     assert!(matches!(error, CoreError::InvalidArgument { .. }));
+}
+
+#[test]
+fn skips_missing_home_codex_directory_and_uses_existing_userprofile_codex() {
+    let temp = TempDir::new().expect("temp directory should be created");
+    let home = temp.path().join("home");
+    let userprofile = temp.path().join("profile");
+    fs::create_dir_all(userprofile.join(".codex")).expect("profile codex directory should exist");
+
+    let resolved = resolve_codex_home(&make_env(None, None, Some(&home), Some(&userprofile)))
+        .expect("existing USERPROFILE codex directory should be selected");
+
+    assert_eq!(resolved.root, userprofile.join(".codex"));
 }
 
 #[cfg(unix)]

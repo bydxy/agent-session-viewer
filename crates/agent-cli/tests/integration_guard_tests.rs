@@ -185,6 +185,7 @@ fn cross_layer_ipc_and_http_contracts_match_frontend() {
 
     for route in [
         "/api/state",
+        "/api/diagnostics",
         "/api/sessions",
         "/api/search",
         "/api/stats",

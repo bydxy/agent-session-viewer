@@ -1,0 +1,9 @@
+.asv-gallery { display: flex; flex-direction: column; gap: var(--asv-space-4); padding: var(--asv-space-4); }
+.asv-gallery-head { display: flex; justify-content: space-between; gap: var(--asv-space-4); border-bottom: var(--asv-border-width) solid var(--asv-border-subtle); padding-bottom: var(--asv-space-3); }
+.asv-gallery-head h2 { margin: 0; font-size: var(--asv-text-lg); }
+.asv-gallery-head p { margin: var(--asv-space-1) 0 0; color: var(--asv-text-muted); font-size: var(--asv-text-sm); }
+.asv-gallery-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--asv-space-3); }
+.asv-gallery-grid article { display: flex; flex-direction: column; gap: var(--asv-space-3); padding: var(--asv-space-3); border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-md); background: var(--asv-bg-surface); min-width: 0; }
+.asv-gallery-grid h3 { margin: 0; font-size: var(--asv-text-base); }
+.asv-gallery-row, .asv-gallery-stack { display: flex; flex-wrap: wrap; align-items: center; gap: var(--asv-space-2); }
+.asv-gallery-stack { flex-direction: column; align-items: flex-start; }

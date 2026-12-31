@@ -4,5 +4,5 @@
 
 ## 1. 当前工作断点
 
-- **当前状态**：`v0.1.1` 开发与实测已全部完成（25 / 25 任务 `DONE`，含 `1.914 GB / 811` 文件隔离冷启动 `167 ms` 秒开验证、EN/ZH-CN 双语 E2E 与 `0.1.1` 安装包验证）。
-- **后续方向**：推送 `main` 分支并验证云端 `CI`（Ubuntu/Windows）及 `v0.1.1` GitHub Release 产物后即全面收官；若后续需补充 macOS / Linux 原生桌面安装包，请在对应宿主机执行打包与实测后再更新 [COMPATIBILITY.md](./COMPATIBILITY.md)。
+- **当前状态**：`v0.1.2` Round 7 全部整改（删除真实扫描报告、清理台账明文会话 UUID、强化 `DbWriteActor` 实库落盘竞态回归测试）已落地并重置到 `origin/main` 干净基准，通过全套 Debug+Release Rust (`94/94`)、Web (`51/51`)、Playwright (`5/5`)、NSIS/MSI 安装卸载与 `1.914 GB` (`205 ms`) 验证。
+- **下一步**：运行 Codex 第 8 轮复审获得 `"verdict": "APPROVED"` -> 提交并推送 `main` -> 验证云端 `CI`（Ubuntu/Windows）全绿 -> 推送 `v0.1.2` Tag 触发并核验 GitHub Release 产物与 SHA-256。

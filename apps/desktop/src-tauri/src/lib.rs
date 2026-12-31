@@ -60,6 +60,9 @@ fn resolve_app_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let directory = resolve_data_dir_with(app.path().app_data_dir().ok(), identifier, |key| {
         env::var_os(key).map(PathBuf::from)
     });
+    if let Some(codex_home) = backend::resolved_codex_home() {
+        backend::ensure_outside_codex_home(&directory, &codex_home)?;
+    }
     fs::create_dir_all(&directory)
         .map_err(|error| format!("cannot create app data directory: {error}"))?;
     Ok(directory)

@@ -30,5 +30,7 @@
 .asv-timeline-preview .asv-button { margin-top: var(--asv-space-1); }
 .asv-source { display: block; margin-top: var(--asv-space-1); color: var(--asv-text-muted); font: var(--asv-weight-regular) var(--asv-text-xs)/1 var(--asv-font-mono); }
 .asv-timeline-detail { margin-top: var(--asv-space-2); }
+.asv-timeline-raw-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--asv-space-2); padding: var(--asv-space-2) 0; color: var(--asv-status-danger); font-size: var(--asv-text-sm); }
+.asv-timeline-raw-error p { margin: 0; }
 .asv-follow-tail-pill { position: sticky; bottom: var(--asv-space-3); display: block; width: max-content; max-width: calc(100% - var(--asv-space-6)); margin: 0 auto var(--asv-space-2); padding: var(--asv-space-1) var(--asv-space-3); border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-full); background: var(--asv-bg-elevated); box-shadow: var(--asv-shadow-md); color: var(--asv-text-primary); cursor: pointer; font-size: var(--asv-text-sm); }
 @media (prefers-reduced-motion: reduce) { .asv-follow-tail-pill { scroll-behavior: auto; } }

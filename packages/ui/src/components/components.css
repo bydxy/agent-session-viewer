@@ -160,3 +160,71 @@
 .asv-context-menu .asv-kbd { margin-inline-start: auto; }
 @media (prefers-reduced-motion: reduce) { .asv-button, .asv-spinner, .asv-switch-thumb { animation: none; transition-duration: var(--asv-duration-instant); } }
 [data-reduced-motion="true"] .asv-button, [data-reduced-motion="true"] .asv-spinner, [data-reduced-motion="true"] .asv-switch-thumb { animation: none; transition-duration: var(--asv-duration-instant); }
+
+
+/* Matrix components share the same semantic tokens and remain usable in the gallery and business views. */
+.asv-matrix-section, .asv-matrix-card, .asv-matrix-turn, .asv-command-output, .asv-diff-hunk, .asv-state, .asv-redaction-notice { padding: var(--asv-space-3); border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-lg); background: var(--asv-bg-surface); color: var(--asv-text-primary); }
+.asv-matrix-section h3, .asv-matrix-card h3 { margin: 0 0 var(--asv-space-2); font-size: var(--asv-text-base); }
+.asv-matrix-row, .asv-matrix-meta, .asv-matrix-breadcrumbs, .asv-settings-row, .asv-scan-progress, .asv-diagnostic-metric, .asv-token-usage { display: flex; align-items: center; gap: var(--asv-space-2); }
+.asv-matrix-row, .asv-settings-row { min-height: 32px; }
+.asv-matrix-main-button, .asv-matrix-card-button, .asv-file-tree button { display: flex; flex: 1; flex-direction: column; align-items: flex-start; min-width: 0; padding: var(--asv-space-1) var(--asv-space-2); border: 0; border-radius: var(--asv-radius-sm); background: transparent; color: inherit; text-align: start; cursor: pointer; }
+.asv-matrix-main-button:hover, .asv-matrix-card-button:hover, .asv-file-tree button:hover { background: var(--asv-bg-selection); }
+.asv-matrix-main-button small, .asv-matrix-card-button p, .asv-matrix-turn p, .asv-settings-row p, .asv-state p { margin: var(--asv-space-1) 0 0; color: var(--asv-text-muted); }
+.asv-matrix-icon-button, .asv-matrix-toggle, .asv-filter-chip { min-height: 24px; padding: 0 var(--asv-space-2); border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-md); background: var(--asv-bg-control); color: var(--asv-text-primary); cursor: pointer; }
+.asv-matrix-icon-button { width: 26px; padding: 0; }
+.asv-matrix-icon-button.is-active, .asv-matrix-toggle.is-on, .asv-filter-chip.is-active { border-color: var(--asv-accent); background: var(--asv-accent-soft); color: var(--asv-accent); }
+.asv-matrix-breadcrumbs { flex-wrap: wrap; color: var(--asv-text-muted); }
+.asv-matrix-breadcrumbs button, .asv-matrix-list button { border: 0; background: transparent; color: var(--asv-accent); cursor: pointer; }
+.asv-matrix-stats, .asv-token-usage { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); margin: 0; gap: var(--asv-space-2); }
+.asv-matrix-stats div, .asv-token-usage div { padding: var(--asv-space-2); border-radius: var(--asv-radius-md); background: var(--asv-bg-subtle); }
+.asv-matrix-stats dt, .asv-token-usage dt, .asv-diagnostic-metric span { color: var(--asv-text-muted); font-size: var(--asv-text-xs); }
+.asv-matrix-stats dd, .asv-token-usage dd { margin: var(--asv-space-1) 0 0; font-variant-numeric: var(--asv-num-variant); }
+.asv-matrix-list, .asv-file-tree { margin: 0; padding: 0; list-style: none; }
+.asv-matrix-list li, .asv-file-tree li { min-height: 28px; }
+.asv-matrix-meta { color: var(--asv-text-muted); font-size: var(--asv-text-xs); }
+.asv-matrix-meta time { margin-inline-start: auto; }
+.asv-matrix-turn { margin-block: var(--asv-space-2); }
+.asv-matrix-disclosure { padding: var(--asv-space-2); border: var(--asv-border-width) solid var(--asv-border-subtle); border-radius: var(--asv-radius-md); background: var(--asv-bg-subtle); }
+.asv-matrix-disclosure summary, .asv-matrix-card summary { display: flex; align-items: center; gap: var(--asv-space-2); cursor: pointer; }
+.asv-matrix-card summary small { margin-inline-start: auto; color: var(--asv-text-faint); font-family: var(--asv-font-mono); }
+.asv-matrix-card pre, .asv-command-output pre, .asv-diff-hunk pre { max-height: 240px; overflow: auto; margin: var(--asv-space-2) 0 0; padding: var(--asv-space-2); background: var(--asv-bg-subtle); color: var(--asv-text-primary); font-family: var(--asv-font-mono); white-space: pre-wrap; user-select: text; }
+.asv-command-output header { display: flex; align-items: center; justify-content: space-between; gap: var(--asv-space-2); }
+.asv-command-output .is-success { color: var(--asv-status-success); }
+.asv-command-output .is-error { color: var(--asv-status-danger); }
+.asv-matrix-badge, .asv-matrix-status { display: inline-flex; align-items: center; gap: var(--asv-space-1); padding: var(--asv-space-0-5) var(--asv-space-1); border-radius: var(--asv-radius-xs); background: var(--asv-bg-control); color: var(--asv-text-secondary); font-size: var(--asv-text-xs); }
+.asv-matrix-status.is-running, .asv-matrix-status.is-healthy { color: var(--asv-status-success); }
+.asv-matrix-status.is-error { color: var(--asv-status-danger); }
+.asv-matrix-status.is-partial, .asv-matrix-status.is-warning { color: var(--asv-status-warning); }
+.asv-flow-node { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--asv-space-1); padding: var(--asv-space-2); border: var(--asv-border-width) solid var(--asv-border-default); border-radius: var(--asv-radius-md); background: var(--asv-bg-surface); color: var(--asv-text-primary); text-align: start; cursor: pointer; }
+.asv-flow-node:hover, .asv-flow-node.is-selected { border-color: var(--asv-accent); background: var(--asv-bg-selection); }
+.asv-flow-node span { color: var(--asv-text-muted); font-size: var(--asv-text-xs); }
+.asv-flow-edge { display: inline-flex; align-items: center; gap: var(--asv-space-1); color: var(--asv-text-muted); }
+.asv-flow-edge i { width: 28px; height: var(--asv-border-width); background: var(--asv-border-strong); }
+.asv-flow-edge.is-back i { transform: scaleX(-1); }
+.asv-swimlane-track { display: grid; grid-template-columns: minmax(100px, 180px) 1fr; gap: var(--asv-space-2); padding: var(--asv-space-2) 0; border-bottom: var(--asv-border-width) solid var(--asv-border-subtle); }
+.asv-swimlane-track header { display: flex; justify-content: space-between; color: var(--asv-text-secondary); }
+.asv-waterfall-bar { position: relative; display: block; width: 100%; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--asv-text-primary); text-align: start; cursor: pointer; }
+.asv-waterfall-bar span { position: relative; z-index: 1; padding-inline-start: var(--asv-space-2); font-size: var(--asv-text-xs); }
+.asv-waterfall-bar i { position: absolute; inset-block: 3px; inset-inline-start: var(--asv-waterfall-start); width: var(--asv-waterfall-width); border-radius: var(--asv-radius-xs); background: var(--asv-accent-soft); }
+.asv-waterfall-bar:hover i { background: var(--asv-accent); }
+.asv-file-tree button { flex-direction: row; gap: var(--asv-space-1); font-family: var(--asv-font-mono); font-size: var(--asv-text-xs); }
+.asv-file-tree button span { color: var(--asv-text-muted); }
+.asv-diff-hunk header { color: var(--asv-text-muted); font-family: var(--asv-font-mono); font-size: var(--asv-text-xs); }
+.asv-filter-chip { display: inline-flex; align-items: center; gap: var(--asv-space-1); }
+.asv-filter-chip.is-static { cursor: default; }
+.asv-filter-chip button { padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
+.asv-state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--asv-space-1); }
+.asv-error-state { border-color: var(--asv-status-danger); }
+.asv-readonly, .asv-redaction-notice { color: var(--asv-status-info); }
+.asv-scan-progress { flex-wrap: wrap; }
+.asv-scan-progress progress { min-width: 160px; accent-color: var(--asv-accent); }
+.asv-scan-progress small { color: var(--asv-text-muted); }
+.asv-diagnostic-metric { flex-direction: column; align-items: flex-start; padding: var(--asv-space-2); border-radius: var(--asv-radius-md); background: var(--asv-bg-subtle); }
+.asv-settings-row { justify-content: space-between; padding-block: var(--asv-space-2); border-bottom: var(--asv-border-width) solid var(--asv-border-subtle); }
+.asv-data-freshness.is-stale { color: var(--asv-status-warning); }
+.asv-event-count, .asv-relative-time { color: var(--asv-text-muted); font-size: var(--asv-text-xs); font-variant-numeric: var(--asv-num-variant); }
+.asv-activity-heatmap { display: grid; grid-template-columns: repeat(7, 16px); gap: 3px; }
+.asv-activity-heatmap button { width: 16px; height: 16px; padding: 0; border: var(--asv-border-width) solid var(--asv-border-subtle); border-radius: var(--asv-radius-xs); background: var(--asv-bg-subtle); cursor: pointer; }
+.asv-activity-heatmap button.level-1 { background: var(--asv-status-success-soft); }.asv-activity-heatmap button.level-2 { background: var(--asv-status-info-soft); }.asv-activity-heatmap button.level-3 { background: var(--asv-status-warning-soft); }.asv-activity-heatmap button.level-4 { background: var(--asv-status-danger-soft); }
+.asv-mini-bar-chart { display: flex; align-items: end; height: 64px; gap: 3px; }.asv-mini-bar-chart i { flex: 1; min-height: 2px; border-radius: var(--asv-radius-xs) var(--asv-radius-xs) 0 0; background: var(--asv-accent); }
+.asv-sparkline { width: 120px; height: 32px; overflow: visible; }.asv-sparkline polyline { stroke: var(--asv-accent); stroke-width: 2; }

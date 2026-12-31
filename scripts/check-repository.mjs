@@ -32,6 +32,12 @@ const required = [
   'docs/CHANGELOG.md',
   'docs/NEXT.md',
   'docs/RELEASE_CHECKLIST.md',
+  'docs/FEATURE_MATRIX.md',
+  'docs/INNOVATION_MATRIX.md',
+  'docs/COMPONENT_MATRIX.md',
+  'docs/COMPONENT_LIBRARY.md',
+  'docs/MOTION_SYSTEM.md',
+  'docs/DATA_DIAGNOSTICS.md',
   'assets/agent-icon.png',
   'assets/agent-hero.png',
   '.github/workflows/ci.yml'
@@ -126,6 +132,7 @@ function collectTextFiles(dir, out = []) {
 }
 
 const secretFindings = [];
+const removedThreeDFindings = [];
 const selfRel = 'scripts/check-repository.mjs';
 const rules = [
   { name: 'conflict-marker', regex: /^(?:<{7}|>{7})\s/m },
@@ -136,6 +143,7 @@ const rules = [
   { name: 'windows-home-path', regex: /[A-Za-z]:\\Users\\(?!<)/ },
   { name: 'posix-home-path', regex: /(?:^|[\s`'"])\/(?:Users|home)\/(?!<|\.\.\.)[A-Za-z0-9._-]{2,}/ }
 ];
+const removedThreeDPattern = /\b3D\b|webgl|timeline3d|view3d/i;
 
 const scannedFiles = collectTextFiles(root);
 for (const filePath of scannedFiles) {
@@ -149,10 +157,18 @@ for (const filePath of scannedFiles) {
       secretFindings.push(`${rel}: matched ${rule.name}`);
     }
   }
+  if (removedThreeDPattern.test(content)) {
+    removedThreeDFindings.push(`${rel}: removed 3D implementation reference`);
+  }
 }
 
 if (secretFindings.length > 0) {
   console.error(`Repository hygiene / security scan failed:\n${secretFindings.join('\n')}`);
+  process.exit(1);
+}
+
+if (removedThreeDFindings.length > 0) {
+  console.error(`二维化守卫失败，发现已移除的 3D 实现引用:\n${removedThreeDFindings.join('\n')}`);
   process.exit(1);
 }
 

@@ -89,16 +89,16 @@ describe('App integrated workbench', () => {
 
     await waitFor(() => expect(screen.getAllByText('Verify full workbench integration').length).toBeGreaterThanOrEqual(1));
     expect(screen.getByText('Inspector · #0')).toBeTruthy();
+    expect(screen.getByRole('contentinfo', { name: 'Read-Only' })).toBeTruthy();
+    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValue('Renamed project');
+    const projectTreeItem = screen.getAllByRole('treeitem').find((item) => item.textContent?.trim().toLowerCase().startsWith('project'));
+    expect(projectTreeItem).toBeTruthy();
+    fireEvent.doubleClick(projectTreeItem!);
+    expect(screen.getByText('Renamed project')).toBeTruthy();
+    promptSpy.mockRestore();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
     await waitFor(() => expect(screen.getByText('Model usage')).toBeTruthy());
-
-    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-    fireEvent.click(screen.getByRole('tab', { name: '3D' }));
-    await waitFor(() => expect(screen.getByText(/WebGL unavailable/i)).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'Switch back to 2D Timeline' }));
-    getContext.mockRestore();
-    await waitFor(() => expect(screen.getAllByText('Verify full workbench integration').length).toBeGreaterThanOrEqual(1));
 
     fireEvent.click(screen.getByRole('button', { name: 'Export session' }));
     await waitFor(() => expect(screen.getByText(/review the redacted preview manually/i)).toBeTruthy());
@@ -136,5 +136,39 @@ describe('App integrated workbench', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '打开设置' }));
     await waitFor(() => expect(screen.getByText('语言')).toBeTruthy());
+  });
+
+  it('uses a matching 500-event page size for detail pagination forward and backward', async () => {
+    localStorage.clear();
+    const pagedEvents: CanonicalEvent[] = Array.from({ length: 505 }, (_, index) => ({
+      ...events[0]!,
+      id: `page-evt-${index}`,
+      ordinal: index,
+    }));
+    const client = createInMemorySessionViewerClient({
+      sessions: [{ ...session, event_count: pagedEvents.length }],
+      details: [{ summary: { ...session, event_count: pagedEvents.length }, events: pagedEvents, total_events: pagedEvents.length, offset: 0, has_more: true, subagents: [] }],
+    });
+    const detailSpy = vi.spyOn(client, 'getSessionDetail');
+    render(<App client={client} />);
+
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ session_id: session.id, offset: 0, limit: 500 }),
+      expect.any(AbortSignal),
+    ));
+
+    const loadMore = await screen.findByRole('button', { name: 'Load More' });
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ session_id: session.id, offset: 500, limit: 500 }),
+      expect.any(AbortSignal),
+    ));
+
+    const loadOlder = await screen.findByRole('button', { name: 'Load Older' });
+    fireEvent.click(loadOlder);
+    await waitFor(() => expect(detailSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ session_id: session.id, offset: 0, limit: 500 }),
+      expect.any(AbortSignal),
+    ));
   });
 });

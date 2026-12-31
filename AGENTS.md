@@ -10,7 +10,7 @@
 - **原始文件绝对只读**：绝不以写模式打开、修改、截断、重命名或删除任何 Codex 原始文件；绝不重放或执行会话记录中的历史命令。
 - **默认纯本机、展示与导出脱敏**：默认无外网遥测或上传；对外展示、剪贴板快捷脱敏复制与分享导出均经过 `redact` 脱敏引擎，且导出必须由用户显式确认脱敏预览。
 - **容错与未知事件保留**：单行解析错误生成 `parse_error` 事件而不阻断读取；未知字段与新事件类型保留完整 `raw` 与 `extensions` 并降级展示。
-- **数据模型与视图解耦**：解析、索引、监听、脱敏全部留在 Rust Core（`crates/agent-core`）；桌面、CLI 与 Web 共用同一 Canonical Event Model；2D 时间线为默认主视图，3D 为可选替换层。
+- **数据模型与视图解耦**：解析、索引、监听、脱敏全部留在 Rust Core（`crates/agent-core`）；桌面、CLI 与 Web 共用同一 Canonical Event Model；2D 时间线是唯一主视图。
 - **SQLite 可重建原则**：本地 SQLite + FTS5 仅作加速索引，源文件 rollout 永远是唯一事实来源；所有增量读取必须记录 `source.file`、`source.line` 与 `source.byte_offset`。
 
 ---

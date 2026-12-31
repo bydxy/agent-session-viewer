@@ -2,6 +2,7 @@ use std::env;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_core::watcher::{ArchiveWatcher, WatcherConfig};
@@ -36,8 +37,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let initial_list_ms = start_initial_read.elapsed().as_secs_f64() * 1000.0;
 
     let start_watcher = Instant::now();
-    let (watcher, mut updates) =
-        ArchiveWatcher::start(codex_home, db_path.clone(), WatcherConfig::default()).await?;
+    let (watcher, mut updates) = ArchiveWatcher::start_with_writer(
+        codex_home,
+        db_path.clone(),
+        WatcherConfig::default(),
+        Some(Arc::clone(&backend.writer)),
+    )
+    .await?;
     let watcher_start_ms = start_watcher.elapsed().as_secs_f64() * 1000.0;
 
     let stream_start = Instant::now();

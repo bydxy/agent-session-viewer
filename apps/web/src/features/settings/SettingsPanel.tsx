@@ -60,7 +60,7 @@ export function SettingsPanel({ preferences, diagnostics, codexHomeDisplay, clie
       <div className="asv-settings-field"><span>{t('labelUiScale')}</span><Select aria-label={t('labelUiScale')} items={scaleItems} value={String(preferences.uiScale)} onChange={(value) => setUiScale?.(Number(value))} /></div>
       <div className="asv-settings-row"><Switch label={t('labelReducedMotion')} checked={preferences.reducedMotion} onChange={(value) => setReducedMotionPreference?.(value)} /><small>{t('descReducedMotion')}</small></div>
       <div className="asv-settings-row"><Switch label={t('labelFollowTail')} checked={preferences.followTail} onChange={(value) => setFollowTail?.(value)} /><small>{t('descFollowTail')}</small></div>
-      <div className="asv-settings-group"><h3>{t('codexDirectoryHeading')}</h3><div className="asv-settings-directory"><Input aria-label="CODEX_HOME directory" value={home ?? t('notSelected')} readOnly /><Button onClick={() => { void selectDirectory(); }} loading={busy === 'directory'}>{t('changeDirectory')}</Button></div><p className="asv-settings-help">{t('codexDirReadOnlyHelp')}</p><Button variant="secondary" onClick={() => { void rebuild(); }} loading={busy === 'index'}>{t('rebuildIndex')}</Button></div>
+      <div className="asv-settings-group"><h3>{t('codexDirectoryHeading')}</h3><div className="asv-settings-directory"><Input aria-label={t('codexDirectoryAria')} value={home ?? t('notSelected')} readOnly /><Button onClick={() => { void selectDirectory(); }} loading={busy === 'directory'}>{t('changeDirectory')}</Button></div><p className="asv-settings-help">{t('codexDirReadOnlyHelp')}</p><Button variant="secondary" onClick={() => { void rebuild(); }} loading={busy === 'index'}>{t('rebuildIndex')}</Button></div>
     </div> : <DiagnosticsCard diagnostics={diagnostics} />}
   </section>;
 }
@@ -77,6 +77,20 @@ function DiagnosticsCard({ diagnostics }: { diagnostics?: AppDiagnostics | null 
     [t('diagParserVersion'), diagnostics.parser_version],
     [t('diagLastError'), diagnostics.last_error],
   ];
+  const source = diagnostics.source;
+  if (source) {
+    rows.push(
+      [t('diagSourceOrigin'), source.origin],
+      [t('diagRootFound'), source.root_found ? t('yes') : t('no')],
+      [t('diagSessionsFound'), source.sessions_found ? t('yes') : t('no')],
+      [t('diagArchivedSessionsFound'), source.archived_sessions_found ? t('yes') : t('no')],
+      [t('diagSessionIndexFound'), source.session_index_found ? t('yes') : t('no')],
+      [t('diagStateSqliteFound'), source.state_sqlite_found ? t('yes') : t('no')],
+      [t('diagRolloutFiles'), source.rollout_files],
+      [t('diagArchivedRolloutFiles'), source.archived_rollout_files],
+      [t('diagWarnings'), source.warnings.length],
+    );
+  }
   return <div className="asv-diagnostics"><div className="asv-settings-group"><h3>{t('tabDiagnostics')}</h3><dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{diagnosticValue(value)}</dd></div>)}</dl></div></div>;
 }
 

@@ -33,20 +33,21 @@
 - [x] Tokio 有界队列 + 时间窗批处理合并事件总线
 - [x] 只读读取 `session_index.jsonl` 与 Codex 辅助元信息
 
-### 阶段 4 — Tauri 2 桌面宿主与极简 2D 共享界面 *（已完成）*
+### 阶段 4 — Tauri 2 桌面宿主与极简 2D 共享界面 *（代码已落地，验收待补）*
 - [x] **Wave 4A（骨架与共享 UI）**：搭建 `apps/desktop`（Tauri 2 Capabilities/CSP、单实例、自定义标题栏）、`apps/web` 与 `packages/ui`（实现 `--asv-*` Tokens 与全部 19 个公共组件）
 - [x] **Wave 4B（核心业务视图）**：
   - 三栏自适应工作区（可拖拽 Sidebar + 居中 2D Timeline + 可折叠 Inspector）
   - 虚拟滚动时间线（承载 10,000+ 条事件保持高帧率）、按需展开 `raw` JSON / Code / Diff
   - 实时跟随尾部（Follow Tail）与用户上滚自动暂停机制（零跳动滚动）
   - 跨会话 FTS5 检索与命中上下文局部回读、脱敏导出预览（JSON / Markdown）
-- [x] **阶段验收**：Playwright 跨主题/多分辨率与中文长标题 UI 自动化、Windows 实机窗口截图走查、`TTI < 600 ms` 与 100k 后端峰值 `20.88 MB RSS` 实测达标
+- [ ] **阶段验收**：Playwright 跨主题/多分辨率、Windows 实机窗口走查和压力基准需要在当前提交重新执行
 
 ### 阶段 5 — `agent-cli`、高级可视化与跨平台打包验证 *（进行中）*
 - [x] `agent` CLI 子命令（`scan`、`search`、`stats`、`export`、`doctor`、`rebuild-index`、`serve`）
 - [x] 子 Agent 会话分支树与工具执行链路展示
-- [x] 按需懒加载可选 3D 空间视图（严格消费 `CanonicalEvent`，无 WebGL 自动回退 2D）
-- [x] Windows 10/11 可复现 Release 构建、安装包生成与实机安装运行卸载验证（macOS / Linux 安装包待在对应宿主机实测后方可标为已支持）
+- [x] 二维流程、泳道、瀑布、文件变更与活跃度视图及组件画廊（`features/visualizations/`、`features/gallery/`，`F023–F028`）
+- [x] Windows 10/11 Release 构建与安装包生成
+- [ ] Windows 安装运行卸载、macOS / Linux 安装包待在对应宿主机实测
 - [x] CI 工作流配置（`.github/workflows/ci.yml` 与 `.github/workflows/release.yml`）与解析器兼容回归测试
 
 ---
@@ -55,5 +56,5 @@
 
 - **v0.1.0**：`agent-core` 只读流式读取、Canonical Event Model、SQLite/FTS5 可重建索引，以及具备虚拟滚动的 2D 时间线桌面骨架。
 - **v0.2.0**：实时字节偏移追尾监听、工具调用链路、错误快速跳转与子 Agent 分支结构。
-- **v0.3.0**：脱敏预览与导出（JSON/Markdown）、跨会话高亮检索、`agent` CLI 常用命令与可选 3D 视图。
+- **v0.3.0**：脱敏预览与导出（JSON/Markdown）、跨会话高亮检索、`agent` CLI 常用命令与完整二维分析视图。
 - **v0.4.0+**：多平台签名安装包、完整性能/视觉自动化矩阵与独立升级的新版 Codex 解析器兼容包。

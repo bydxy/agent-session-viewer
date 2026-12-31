@@ -54,6 +54,32 @@ describe('SessionSidebar', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'missing' } });
     expect(screen.getByText('No matching sessions')).toBeTruthy();
   });
+
+  it('handles malformed timestamps without throwing and keeps newer SSE indexing status over stale getAppState', async () => {
+    const baseState = await createInMemorySessionViewerClient().getAppState();
+    let releaseAppState: ((state: typeof baseState) => void) | undefined;
+    let emitBatch: ((batch: { added_sessions: number; updated_session_ids: string[]; new_events: number; parse_errors: number; indexing_in_progress: boolean }) => void) | undefined;
+    const client = createInMemorySessionViewerClient({
+      sessions: [session({ id: 'bad-time-1', title: 'Malformed timestamp row', updated_at: 'not-a-valid-date', started_at: null })],
+    });
+    client.getAppState = vi.fn(() => new Promise<typeof baseState>((resolve) => { releaseAppState = resolve; }));
+    client.subscribeArchiveUpdates = async (handler) => {
+      emitBatch = handler;
+      return () => { emitBatch = undefined; };
+    };
+
+    render(<SessionSidebar client={client} />);
+    await waitFor(() => expect(emitBatch).toBeDefined());
+    await act(async () => {
+      emitBatch?.({ added_sessions: 1, updated_session_ids: ['bad-time-1'], new_events: 2, parse_errors: 0, indexing_in_progress: true });
+    });
+    await act(async () => {
+      releaseAppState?.({ ...baseState, indexing_in_progress: false });
+    });
+    expect(await screen.findByText('Malformed timestamp row')).toBeTruthy();
+    expect(screen.getByText(/No timestamp/)).toBeTruthy();
+    expect(screen.getByText(/Indexing in progress/)).toBeTruthy();
+  });
 });
 
 describe('GlobalSearchPanel', () => {

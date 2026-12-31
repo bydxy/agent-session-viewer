@@ -81,6 +81,13 @@ fn scan_search_stats_doctor_and_rebuild_are_isolated() {
             "{subcommand}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        if subcommand == "doctor" {
+            let doctor: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("doctor json");
+            assert_eq!(doctor["diagnostics"]["source"]["root_found"], true);
+            assert_eq!(doctor["diagnostics"]["source"]["sessions_found"], true);
+            assert_eq!(doctor["diagnostics"]["source"]["rollout_files"], 1);
+        }
     }
     assert_eq!(
         before,
@@ -157,13 +164,24 @@ fn serve_exposes_read_only_routes_and_rejects_bad_host() {
         &format!("GET /api/state HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"),
     );
     assert!(response.starts_with("HTTP/1.1 200"));
-    for path in ["/api/sessions", "/api/search?query=fixture", "/api/stats"] {
+    for path in [
+        "/api/diagnostics",
+        "/api/sessions",
+        "/api/search?query=fixture",
+        "/api/stats",
+    ] {
         let response = http_response(
             address,
             &format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"),
         );
         assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
     }
+    let diagnostics = http_response(
+        address,
+        &format!("GET /api/diagnostics HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(diagnostics.contains("\"root_found\":true"));
+    assert!(diagnostics.contains("\"origin\":\"explicit\""));
     let html = http_response(
         address,
         &format!("GET / HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"),
@@ -195,6 +213,154 @@ fn serve_exposes_read_only_routes_and_rejects_bad_host() {
         "GET /api/state HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
     );
     assert!(forbidden.starts_with("HTTP/1.1 403"));
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn serve_redacts_api_payloads_and_enforces_raw_session_ownership() {
+    let temp = TempDir::new().expect("temp dir");
+    let home = temp.path().join("codex-home");
+    let db = temp.path().join("app-data").join("index.sqlite");
+    fs::create_dir_all(home.join("sessions/2026/05/01")).expect("sessions dir");
+
+    let secret = format!("{}CliSecret001", concat!("sk-", "live"));
+    let rollout_a = format!(
+        "{{\"type\":\"session_meta\",\"timestamp\":\"2026-05-01T09:00:00Z\",\"payload\":{{\"id\":\"sess-alpha\",\"cwd\":\"/tmp/a\",\"title\":\"Contact dev@example.com with {secret}\"}}}}\n{{\"type\":\"response_item\",\"timestamp\":\"2026-05-01T09:00:01Z\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"hello {secret}\"}}]}}}}\n"
+    );
+    let rollout_b = "{\"type\":\"session_meta\",\"timestamp\":\"2026-05-01T09:01:00Z\",\"payload\":{\"id\":\"sess-beta\",\"cwd\":\"/tmp/b\"}}\n";
+    fs::write(
+        home.join("sessions/2026/05/01/rollout-alpha.jsonl"),
+        rollout_a.as_bytes(),
+    )
+    .expect("write rollout a");
+    fs::write(
+        home.join("sessions/2026/05/01/rollout-beta.jsonl"),
+        rollout_b.as_bytes(),
+    )
+    .expect("write rollout b");
+
+    let inside_index = home.join("nested").join("index.sqlite");
+    let rejected = command(&home, &inside_index)
+        .args(["scan"])
+        .output()
+        .expect("scan inside");
+    assert!(!rejected.status.success());
+    assert!(!home.join("nested").exists());
+
+    let web_dist = temp.path().join("web-dist");
+    fs::create_dir_all(&web_dist).expect("web dist");
+    fs::write(web_dist.join("index.html"), "<!doctype html><html></html>").expect("index.html");
+
+    let mut child = command(&home, &db)
+        .args(["serve", "--port", "0", "--web-dist"])
+        .arg(&web_dist)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("serve");
+    let mut line = String::new();
+    let stdout = child.stdout.as_mut().expect("serve stdout");
+    let start = std::time::Instant::now();
+    while !line.contains('\n') && start.elapsed() < Duration::from_secs(5) {
+        let mut byte = [0_u8; 1];
+        if stdout.read(&mut byte).expect("read server address") == 0 {
+            break;
+        }
+        line.push(char::from(byte[0]));
+    }
+    let address = line.trim().strip_prefix("http://").expect("http address");
+
+    let list_res = http_response(
+        address,
+        &format!("GET /api/sessions HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(list_res.starts_with("HTTP/1.1 200"));
+    assert!(!list_res.contains(&secret));
+    assert!(!list_res.contains("dev@example.com"));
+
+    let detail_res = http_response(
+        address,
+        &format!(
+            "GET /api/sessions/sess-alpha HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(detail_res.starts_with("HTTP/1.1 200"));
+    assert!(!detail_res.contains(&secret));
+    let (_, detail_body) = detail_res.split_once("\r\n\r\n").expect("http body");
+    let detail_json: serde_json::Value = serde_json::from_str(detail_body).expect("detail json");
+    let event_id = detail_json["events"][1]["id"].as_str().expect("event id");
+
+    let wrong_session_raw = http_response(
+        address,
+        &format!("GET /api/sessions/sess-beta/events/{event_id}/raw HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(
+        wrong_session_raw.starts_with("HTTP/1.1 404"),
+        "{wrong_session_raw}"
+    );
+
+    let owner_raw = http_response(
+        address,
+        &format!("GET /api/sessions/sess-alpha/events/{event_id}/raw HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(owner_raw.starts_with("HTTP/1.1 200"), "{owner_raw}");
+    assert!(!owner_raw.contains(&secret));
+
+    let unpreviewed_dest = temp.path().join("unpreviewed.json");
+    let unpreviewed_body = serde_json::json!({
+        "session_id": "sess-alpha",
+        "format": "json",
+        "confirmed": true,
+        "destination": unpreviewed_dest,
+    })
+    .to_string();
+    let unpreviewed_res = http_response(
+        address,
+        &format!(
+            "POST /api/export HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{unpreviewed_body}",
+            unpreviewed_body.len()
+        ),
+    );
+    assert!(
+        unpreviewed_res.starts_with("HTTP/1.1 400"),
+        "{unpreviewed_res}"
+    );
+    assert!(!unpreviewed_dest.exists());
+
+    let preview_body = r#"{"session_id":"sess-alpha","format":"json"}"#;
+    let preview_res = http_response(
+        address,
+        &format!(
+            "POST /api/export/preview HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{preview_body}",
+            preview_body.len()
+        ),
+    );
+    assert!(preview_res.starts_with("HTTP/1.1 200"), "{preview_res}");
+
+    let export_dest = temp.path().join("previewed.json");
+    let export_body = serde_json::json!({
+        "session_id": "sess-alpha",
+        "format": "json",
+        "confirmed": true,
+        "destination": export_dest,
+    })
+    .to_string();
+    let export_res = http_response(
+        address,
+        &format!(
+            "POST /api/export HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{export_body}",
+            export_body.len()
+        ),
+    );
+    assert!(export_res.starts_with("HTTP/1.1 200"), "{export_res}");
+    assert!(export_dest.exists());
+
+    let rebuild_res = http_response(
+        address,
+        &format!("POST /api/index/rebuild HTTP/1.1\r\nHost: {address}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(rebuild_res.starts_with("HTTP/1.1 200"), "{rebuild_res}");
+
     let _ = child.kill();
     let _ = child.wait();
 }

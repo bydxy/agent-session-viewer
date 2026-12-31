@@ -5,5 +5,7 @@
 .asv-inspector-overview dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--asv-text-primary); font-family: var(--asv-font-mono); user-select: text; }
 .asv-inspector-summary { margin: var(--asv-space-3) 0 0; color: var(--asv-text-primary); line-height: 1.45; user-select: text; white-space: pre-wrap; }
 .asv-inspector-payload, .asv-inspector-raw { min-width: 0; user-select: text; }
+.asv-inspector-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--asv-space-2); color: var(--asv-status-danger); font-size: var(--asv-text-sm); }
+.asv-inspector-error p { margin: 0; }
 .asv-inspector-code { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: var(--asv-space-2); }
 .asv-inspector-footer { display: flex; justify-content: flex-end; padding-top: var(--asv-space-2); border-top: var(--asv-border-width) solid var(--asv-border-subtle); }

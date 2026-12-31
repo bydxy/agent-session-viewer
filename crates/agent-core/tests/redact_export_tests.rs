@@ -6,7 +6,7 @@ use agent_core::model::{
     CanonicalEvent, CompatibilityStatus, EventStatus, ExportFormat, SessionDetailPage,
     SessionStatus, SessionSummary, SourceLocation, SubagentLink,
 };
-use agent_core::redact::Redactor;
+use agent_core::redact::{sha256_hex, Redactor};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -281,4 +281,65 @@ fn redacts_stringified_json_tool_arguments_and_inline_assignments() {
     let (second, second_count) = redactor.redact_json(&redacted, &["raw"]);
     assert_eq!(second, redacted);
     assert_eq!(second_count, 0);
+}
+
+#[test]
+fn redacts_non_uuid_envelope_ids_and_relative_paths_and_computes_sha256() {
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    let redactor = Redactor::new().expect("redactor");
+    let clean_uuid = "123e4567-e89b-12d3-a456-426614174000";
+    assert_eq!(redactor.redact_envelope_id(clean_uuid).0, clean_uuid);
+
+    let prefixed = "prefix-123e4567-e89b-12d3-a456-426614174000";
+    let (redacted_prefixed, _) = redactor.redact_envelope_id(prefixed);
+    assert!(!redacted_prefixed.contains(clean_uuid));
+
+    let hex_id = "0123456789abcdef0123456789abcdef";
+    let (redacted_hex, _) = redactor.redact_envelope_id(hex_id);
+    assert!(!redacted_hex.contains(hex_id));
+
+    let meta_bad = json!({
+        "session_meta": { "id": format!("bad-{}secret01", concat!("sk-", "live")) },
+        "source": { "file": "sessions/dev@example.com/0123456789abcdef0123456789abcdef/rollout-basic.jsonl" }
+    });
+    let (redacted_obj, _) = redactor.redact_json(&meta_bad, &[]);
+    let dumped = serde_json::to_string(&redacted_obj).expect("serialize");
+    assert!(!dumped.contains("live"));
+    assert!(!dumped.contains("dev@example.com"));
+    assert!(!dumped.contains("0123456789abcdef0123456789abcdef"));
+    assert!(dumped.contains("rollout-basic.jsonl"));
+
+    let (rel_uuid_redacted, _) = redactor.redact_path_display(
+        "sessions/2026/05/01/rollout-0195a1b2-7c8d-7000-8000-abcdef012345.jsonl",
+    );
+    assert!(!rel_uuid_redacted.contains("0195a1b2-7c8d-7000-8000-abcdef012345"));
+    assert!(rel_uuid_redacted.starts_with("sessions/2026/05/01/rollout-"));
+
+    let win_sample = format!(
+        "{}\\{}\\alice\\.codex\\sessions\\2026\\05\\01\\rollout-0195a1b2-7c8d-7000-8000-abcdef012345.jsonl",
+        "C:", "Users"
+    );
+    let (abs_uuid_redacted, abs_count) = redactor.redact_path_display(&win_sample);
+    assert!(abs_count >= 2);
+    assert!(!abs_uuid_redacted.contains("alice"));
+    assert!(!abs_uuid_redacted.contains("0195a1b2-7c8d-7000-8000-abcdef012345"));
+
+    let posix_sample = format!(
+        "/{}/alice/.codex/sessions/0123456789abcdef0123456789abcdef/rollout-basic.jsonl",
+        "home"
+    );
+    let abs_source_json = json!({
+        "source": {
+            "file": posix_sample
+        }
+    });
+    let (abs_source_redacted, abs_source_count) = redactor.redact_json(&abs_source_json, &[]);
+    assert!(abs_source_count >= 2);
+    let abs_dumped = serde_json::to_string(&abs_source_redacted).expect("serialize");
+    assert!(!abs_dumped.contains("alice"));
+    assert!(!abs_dumped.contains("0123456789abcdef0123456789abcdef"));
 }

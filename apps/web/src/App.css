@@ -59,15 +59,49 @@ html.mac .asv-app-toolbar {
   padding-inline-start: 76px;
 }
 
-.asv-toolbar-left,
+.asv-toolbar-left {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  gap: var(--asv-space-2);
+}
+
+.asv-toolbar-views {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+}
+
+.asv-app-toolbar .asv-tabs {
+  grid-auto-columns: max-content;
+}
+
+.asv-app-toolbar .asv-tabs-thumb {
+  display: none;
+}
+
+.asv-app-toolbar .asv-tab {
+  padding: 0 var(--asv-space-2);
+  font-size: var(--asv-text-xs);
+}
+
+.asv-app-toolbar .asv-tab.is-active {
+  background: var(--asv-bg-surface);
+  box-shadow: var(--asv-shadow-xs);
+}
+
 .asv-toolbar-right {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   min-width: 0;
   gap: var(--asv-space-2);
 }
 
 .asv-brand-title {
+  flex: 0 0 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -274,6 +308,77 @@ html.mac .asv-app-toolbar {
   user-select: text;
 }
 
+.asv-status-bar {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  gap: var(--asv-space-3);
+  padding: 0 var(--asv-space-3);
+  border-top: var(--asv-border-width) solid var(--asv-border-subtle);
+  background: var(--asv-bg-surface);
+  color: var(--asv-text-secondary);
+  font-size: var(--asv-text-xs);
+  font-variant-numeric: var(--asv-num-variant);
+}
+
+.asv-status-source {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--asv-space-1);
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.asv-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--asv-radius-full);
+  background: var(--asv-status-success);
+}
+
+.asv-status-dot.is-running { background: var(--asv-status-warning); }
+.asv-status-dot.is-error { background: var(--asv-status-error); }
+.asv-status-spacer { flex: 1; }
+
+@media (max-width: 1519px) {
+  .asv-toolbar-breadcrumb {
+    display: none;
+  }
+}
+
+@media (max-width: 1359px) {
+  .asv-shortcut-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 1219px) {
+  .asv-app-toolbar {
+    height: auto;
+    min-height: var(--asv-toolbar-h, 44px);
+    flex-wrap: wrap;
+    row-gap: var(--asv-space-1);
+    padding-block: var(--asv-space-1);
+  }
+  .asv-toolbar-left {
+    order: 1;
+  }
+  .asv-toolbar-right {
+    order: 2;
+  }
+  .asv-toolbar-views {
+    order: 3;
+    flex: 1 0 100%;
+    padding-top: var(--asv-space-1);
+    padding-inline: var(--asv-space-2);
+    border-top: var(--asv-border-width) solid var(--asv-border-subtle);
+  }
+}
+
 @media (max-width: 959px) {
   .asv-app-toolbar {
     gap: var(--asv-space-1);
@@ -283,6 +388,9 @@ html.mac .asv-app-toolbar {
   .asv-toolbar-right {
     gap: var(--asv-space-1);
   }
+  .asv-toolbar-views {
+    padding-inline: 0;
+  }
   .asv-center-inner {
     padding: var(--asv-space-3) var(--asv-space-4);
   }
@@ -291,4 +399,6 @@ html.mac .asv-app-toolbar {
   .asv-shortcut-hint {
     display: none;
   }
+  .asv-status-bar { gap: var(--asv-space-2); overflow: hidden; white-space: nowrap; }
+  .asv-status-bar > span:last-child { display: none; }
 }

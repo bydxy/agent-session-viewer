@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Button, CodeBlock, ContextMenu, DiffViewer, Tabs, Tooltip } from '@asv/ui';
-import type { CanonicalEvent, SessionSummary } from '../../types';
-import { useI18n } from '../../i18n';
+import type { CanonicalEvent, JsonValue, SessionSummary } from '../../types';
+import { useI18n, type UiLanguage } from '../../i18n';
+import { sanitizeClipboardText, sanitizeJsonValue } from '../../services/redaction';
 import './timeline.css';
 
 export interface TimelineWorkspaceProps {
@@ -15,6 +16,7 @@ export interface TimelineWorkspaceProps {
   selectedEventId?: string | null;
   onLoadOlder?: () => void;
   onLoadMore?: () => void;
+  onLoadEventRaw?: (sessionId: string, eventId: string) => Promise<JsonValue>;
   onSelectEvent?: (event: CanonicalEvent) => void;
   onInspectEvent?: (event: CanonicalEvent) => void;
   className?: string;
@@ -23,10 +25,15 @@ export interface TimelineWorkspaceProps {
 const PREVIEW_LIMIT = 20_000;
 const PREVIEW_LINES = 200;
 
-const formatTime = (timestamp: string | null, unknownLabel: string): string => {
+const formatTime = (timestamp: string | null, unknownLabel: string, language: UiLanguage): string => {
   if (!timestamp) return unknownLabel;
   const value = new Date(timestamp);
-  return Number.isNaN(value.getTime()) ? timestamp : value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  if (Number.isNaN(value.getTime())) return timestamp;
+  return new Intl.DateTimeFormat(language === 'zh-CN' ? 'zh-CN' : 'en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(value);
 };
 
 const metricValue = (value: number | null | undefined, unknownLabel: string): string => value === null || value === undefined ? unknownLabel : value.toLocaleString();
@@ -49,20 +56,71 @@ function EventPreview({ event }: { event: CanonicalEvent }): React.JSX.Element {
   </div>;
 }
 
-function ExpandedEventDetail({ event }: { event: CanonicalEvent }): React.JSX.Element {
+function ExpandedEventDetail({
+  event,
+  onLoadEventRaw,
+}: {
+  event: CanonicalEvent;
+  onLoadEventRaw?: (sessionId: string, eventId: string) => Promise<JsonValue>;
+}): React.JSX.Element {
   const { t } = useI18n();
   const [tab, setTab] = useState('payload');
-  const payloadText = JSON.stringify(event.data, null, 2);
+  const [lazyRaw, setLazyRaw] = useState<JsonValue | undefined>(undefined);
+  const [loadingRaw, setLoadingRaw] = useState(false);
+  const [rawError, setRawError] = useState<string | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
+
+  useEffect(() => {
+    setLazyRaw(undefined);
+    setLoadingRaw(false);
+    setRawError(null);
+  }, [event.session_id, event.id]);
+
+  useEffect(() => {
+    if (tab !== 'raw' || lazyRaw !== undefined || event.raw !== null || !onLoadEventRaw) return;
+    let active = true;
+    setLoadingRaw(true);
+    setRawError(null);
+    void onLoadEventRaw(event.session_id, event.id)
+      .then((value) => {
+        if (active) setLazyRaw(value);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setRawError(error instanceof Error ? error.message : t('unableToLoadRawJson'));
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingRaw(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab, lazyRaw, event.raw, event.session_id, event.id, onLoadEventRaw, retryToken, t]);
+
+  const safePayload = useMemo(() => sanitizeJsonValue(event.data, ['data']), [event.data]);
+  const payloadText = JSON.stringify(safePayload, null, 2);
   const lines = payloadText.split('\n').map((line, index) => ({ type: line.startsWith('+') ? 'add' as const : line.startsWith('-') ? 'del' as const : 'context' as const, text: line, oldLine: index + 1, newLine: index + 1 }));
   const hasDiff = event.tool_name === 'apply_patch' || payloadText.includes('*** Begin Patch') || payloadText.split('\n').some((line) => line.startsWith('diff --') || line.startsWith('@@'));
+  const resolvedRaw = lazyRaw ?? event.raw;
+  const rawText = tab === 'raw' ? (loadingRaw && resolvedRaw === null ? t('loadingRawJson') : JSON.stringify(sanitizeJsonValue(resolvedRaw, ['raw']), null, 2)) : payloadText;
   return <div className="asv-timeline-detail">
     <Tabs items={[{ id: 'payload', label: t('tabPayload') }, { id: 'raw', label: t('tabRawJson') }]} value={tab} onChange={setTab} />
-    {tab === 'payload' && hasDiff ? <DiffViewer lines={lines} /> : <CodeBlock code={tab === 'raw' ? JSON.stringify(event.raw, null, 2) : payloadText} language="json" />}
+    {tab === 'raw' && rawError ? (
+      <div className="asv-timeline-raw-error">
+        <p role="alert">{rawError}</p>
+        <Button size="sm" variant="secondary" onClick={() => setRetryToken((current) => current + 1)}>{t('retry')}</Button>
+      </div>
+    ) : tab === 'payload' && hasDiff ? (
+      <DiffViewer lines={lines} />
+    ) : (
+      <CodeBlock code={rawText} language={tab === 'raw' && loadingRaw && resolvedRaw === null ? 'text' : 'json'} />
+    )}
   </div>;
 }
 
-export function TimelineWorkspace({ summary: summaryProp, session, events, hasMore, has_more, offset = 0, selectedEventId, onLoadOlder, onLoadMore, onSelectEvent, onInspectEvent, className }: TimelineWorkspaceProps): React.JSX.Element {
-  const { t } = useI18n();
+export function TimelineWorkspace({ summary: summaryProp, session, events, hasMore, has_more, offset = 0, selectedEventId, onLoadOlder, onLoadMore, onLoadEventRaw, onSelectEvent, onInspectEvent, className }: TimelineWorkspaceProps): React.JSX.Element {
+  const { language, t } = useI18n();
   const summary = summaryProp ?? session;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [followTail, setFollowTail] = useState(true);
@@ -187,18 +245,18 @@ export function TimelineWorkspace({ summary: summaryProp, session, events, hasMo
           if (!item) return null;
           const active = selectedEvent?.id === item.id;
           return <article key={item.id} data-index={virtualRow.index} ref={virtualizer.measureElement} className={`asv-timeline-row${active ? ' is-selected' : ''}`} style={{ transform: `translateY(${virtualRow.start}px)` }} onClick={() => handleSelect(item)} onContextMenu={(click) => { click.preventDefault(); click.stopPropagation(); setContext({ x: click.clientX, y: click.clientY, event: item }); }}>
-            <div className={`asv-timeline-status is-${item.status}`} aria-label={`status ${item.status}`}>{item.status === 'error' ? '×' : ''}</div>
+            <div className={`asv-timeline-status is-${item.status}`} aria-label={t('eventStatusAria', { status: item.status })}>{item.status === 'error' ? '×' : ''}</div>
             <div className="asv-timeline-card">
-              <div className="asv-timeline-meta"><span className="asv-ordinal">#{item.ordinal}</span><time>{formatTime(item.timestamp, unknownTime)}</time><span className="asv-actor">{item.actor}</span><span className="asv-kind">{item.tool_name ?? item.kind}</span>{item.compatibility !== 'supported' ? <span className={`asv-compatibility is-${item.compatibility}`}>{item.compatibility}</span> : null}</div>
+              <div className="asv-timeline-meta"><span className="asv-ordinal">#{item.ordinal}</span><time>{formatTime(item.timestamp, unknownTime, language)}</time><span className="asv-actor">{item.actor}</span><span className="asv-kind">{item.tool_name ?? item.kind}</span>{item.compatibility !== 'supported' ? <span className={`asv-compatibility is-${item.compatibility}`}>{item.compatibility}</span> : null}</div>
               <EventPreview event={item} />
               <Tooltip content={`${item.source.file}:${item.source.line} · ${item.source.byte_offset}`}><span className="asv-source">{item.source.file}:{item.source.line} · {item.source.byte_offset}</span></Tooltip>
-              {active ? <ExpandedEventDetail event={item} /> : null}
+              {active ? <ExpandedEventDetail event={item} {...(onLoadEventRaw ? { onLoadEventRaw } : {})} /> : null}
             </div>
           </article>;
         })}
       </div>
       {newEventCount > 0 ? <button type="button" className="asv-follow-tail-pill" onClick={jumpToBottom}>{t('newEventsJump', { count: newEventCount })}</button> : null}
     </div>
-    {context ? <ContextMenu open x={context.x} y={context.y} items={[{ id: 'copy', label: t('ctxCopySummary') }, { id: 'details', label: t('ctxInspectDetails') }, { id: 'raw', label: t('ctxInspectRaw') }]} onClose={() => setContext(null)} onSelect={(item) => { if (item.id === 'copy') { void navigator.clipboard?.writeText(context.event.summary.replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,]+/gi, '$1=[REDACTED]')); } else { onInspectEvent?.(context.event); } }} /> : null}
+    {context ? <ContextMenu open x={context.x} y={context.y} items={[{ id: 'copy', label: t('ctxCopySummary') }, { id: 'details', label: t('ctxInspectDetails') }, { id: 'raw', label: t('ctxInspectRaw') }]} onClose={() => setContext(null)} onSelect={(item) => { if (item.id === 'copy') { void navigator.clipboard?.writeText(sanitizeClipboardText(context.event.summary)); } else { onInspectEvent?.(context.event); } }} /> : null}
   </section>;
 }

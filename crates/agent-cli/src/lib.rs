@@ -3,16 +3,22 @@ use std::env;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use agent_core::discovery::{discover_sources, resolve_codex_home, DiscoveryEnv};
+use agent_core::discovery::{
+    discover_sources, ensure_outside_codex_home, resolve_codex_home, CodexHomeOrigin, DiscoveryEnv,
+    SourceArtifactKind,
+};
 use agent_core::error::{safe_path_display, CoreError};
 use agent_core::export::{preview_export, write_export_file};
 use agent_core::index::IndexStore;
-use agent_core::model::{ArchiveUpdateBatch, ExportFormat, SessionStatus};
+use agent_core::model::{
+    AppDiagnostics, ArchiveUpdateBatch, ExportFormat, SessionStatus, SourceDiagnostics,
+};
 use agent_core::parser::CODEX_PARSER_VERSION;
-use agent_core::redact::Redactor;
-use agent_core::watcher::{sync_codex_home_once, ArchiveWatcher, WatcherConfig};
+use agent_core::redact::{sha256_hex, Redactor};
+use agent_core::watcher::{sync_codex_home_once, ArchiveWatcher, DbWriteActor, WatcherConfig};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -83,6 +89,7 @@ pub struct ServeArgs {
 struct AppConfig {
     codex_home: PathBuf,
     codex_home_display: String,
+    codex_home_origin: String,
     index: PathBuf,
 }
 
@@ -98,14 +105,16 @@ impl AppConfig {
             Some(path) => path.clone(),
             None => env::temp_dir().join(DEFAULT_INDEX_DIR).join("index.sqlite"),
         };
-        if index.starts_with(&resolution.root) {
-            return Err(CoreError::invalid_argument(
-                "index path must be outside codex_home",
-            ));
-        }
+        ensure_outside_codex_home(&index, &resolution.root)?;
         Ok(Self {
             codex_home: resolution.root,
             codex_home_display: resolution.display_path,
+            codex_home_origin: match resolution.source {
+                CodexHomeOrigin::Explicit => "explicit",
+                CodexHomeOrigin::EnvVar => "env_var",
+                CodexHomeOrigin::HomeFallback => "home_fallback",
+            }
+            .to_owned(),
             index,
         })
     }
@@ -116,6 +125,10 @@ impl AppConfig {
                 .map_err(|error| CoreError::io("create index directory", parent, error))?;
         }
         IndexStore::open(&self.index, CODEX_PARSER_VERSION)
+    }
+
+    fn open_read_store(&self) -> Result<IndexStore, CoreError> {
+        IndexStore::open_read_only(&self.index, CODEX_PARSER_VERSION)
     }
 
     fn sync(&self) -> Result<ArchiveUpdateBatch, CoreError> {
@@ -243,8 +256,9 @@ fn command_doctor(config: &AppConfig, json_output: bool) -> Result<(), CoreError
     let discovery = discover_sources(&config.codex_home)?;
     let sync_error = config.sync().err().map(|error| error.to_string());
     let store = config.open_store()?;
-    let diagnostics =
+    let mut diagnostics =
         store.diagnostics(Some(config.codex_home_display.clone()), sync_error.clone())?;
+    diagnostics.source = source_diagnostics(&config.codex_home, &config.codex_home_origin);
     let result = json!({"diagnostics": diagnostics, "codex_home_display": config.codex_home_display, "discovery": {"warnings": discovery.warnings}, "error": sync_error});
     print_json_or(&result, json_output, || {
         format!(
@@ -265,14 +279,9 @@ fn command_export(
     json_output: bool,
 ) -> Result<(), CoreError> {
     config.sync()?;
-    let store = config.open_store()?;
-    let summary = store
-        .all_session_summaries()?
-        .into_iter()
-        .find(|item| item.id == args.session_id)
-        .ok_or_else(|| CoreError::not_found("session"))?;
+    let mut store = config.open_store()?;
     let page = store
-        .get_session_detail(&args.session_id, 0, summary.event_count)?
+        .get_session_detail_for_export(&args.session_id)?
         .ok_or_else(|| CoreError::not_found("session"))?;
     let format = match args.format {
         CliExportFormat::Json => ExportFormat::Json,
@@ -295,17 +304,133 @@ fn command_export(
     Ok(())
 }
 
+struct ActiveCliWatcher {
+    watcher: ArchiveWatcher,
+    relay: tokio::task::JoinHandle<()>,
+}
+
 #[derive(Clone)]
 struct ServerState {
     config: AppConfig,
+    writer: Arc<DbWriteActor>,
+    lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
+    watcher: Arc<Mutex<Option<ActiveCliWatcher>>>,
+    watcher_generation: Arc<AtomicU64>,
+    shutting_down: Arc<AtomicBool>,
     updates: broadcast::Sender<ArchiveUpdateBatch>,
     last_update: Arc<RwLock<ArchiveUpdateBatch>>,
+    previewed_exports: Arc<Mutex<HashMap<(String, &'static str), String>>>,
     web_dist: Option<PathBuf>,
     port: u16,
 }
 
+fn cli_idle_batch() -> ArchiveUpdateBatch {
+    ArchiveUpdateBatch {
+        added_sessions: 0,
+        updated_session_ids: Vec::new(),
+        new_events: 0,
+        parse_errors: 0,
+        indexing_in_progress: false,
+    }
+}
+
+async fn start_cli_watcher_locked(state: &Arc<ServerState>) -> Result<(), CoreError> {
+    if state.shutting_down.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    state.watcher_generation.fetch_add(1, Ordering::AcqRel);
+    let previous = state
+        .watcher
+        .lock()
+        .map_err(|_| CoreError::database("cli watcher lock poisoned"))?
+        .take();
+    if let Some(previous) = previous {
+        let shutdown_res = previous.watcher.shutdown().await;
+        previous.relay.abort();
+        let _ = previous.relay.await;
+        if let Err(error) = shutdown_res {
+            let idle = cli_idle_batch();
+            *state.last_update.write().await = idle.clone();
+            let _ = state.updates.send(idle);
+            return Err(error);
+        }
+    }
+    if !state.config.codex_home.is_dir() {
+        let idle = cli_idle_batch();
+        *state.last_update.write().await = idle.clone();
+        let _ = state.updates.send(idle);
+        return Ok(());
+    }
+    let starting = ArchiveUpdateBatch {
+        indexing_in_progress: true,
+        ..cli_idle_batch()
+    };
+    *state.last_update.write().await = starting.clone();
+    let _ = state.updates.send(starting);
+
+    let my_gen = state.watcher_generation.fetch_add(1, Ordering::AcqRel) + 1;
+    let (watcher, mut receiver) = match ArchiveWatcher::start_with_writer(
+        state.config.codex_home.clone(),
+        state.config.index.clone(),
+        WatcherConfig::default(),
+        Some(Arc::clone(&state.writer)),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => {
+            let idle = cli_idle_batch();
+            *state.last_update.write().await = idle.clone();
+            let _ = state.updates.send(idle);
+            return Err(error);
+        }
+    };
+    let relay_state = Arc::clone(state);
+    let relay = tokio::spawn(async move {
+        while let Some(update) = receiver.recv().await {
+            if relay_state.shutting_down.load(Ordering::Acquire)
+                || relay_state.watcher_generation.load(Ordering::Acquire) != my_gen
+            {
+                break;
+            }
+            *relay_state.last_update.write().await = update.clone();
+            let _ = relay_state.updates.send(update);
+        }
+        if !relay_state.shutting_down.load(Ordering::Acquire)
+            && relay_state.watcher_generation.load(Ordering::Acquire) == my_gen
+        {
+            let should_emit_idle = relay_state.last_update.read().await.indexing_in_progress;
+            if should_emit_idle {
+                let idle = cli_idle_batch();
+                *relay_state.last_update.write().await = idle.clone();
+                let _ = relay_state.updates.send(idle);
+            }
+        }
+    });
+    let mut slot = state
+        .watcher
+        .lock()
+        .map_err(|_| CoreError::database("cli watcher lock poisoned"))?;
+    if !state.shutting_down.load(Ordering::Acquire)
+        && state.watcher_generation.load(Ordering::Acquire) == my_gen
+    {
+        *slot = Some(ActiveCliWatcher { watcher, relay });
+        return Ok(());
+    }
+    drop(slot);
+    let _ = watcher.shutdown().await;
+    Ok(())
+}
+
 async fn serve(config: AppConfig, args: ServeArgs) -> Result<(), CoreError> {
-    let _ = config.open_store()?;
+    if let Some(parent) = config.index.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| CoreError::io("create index directory", parent, error))?;
+    }
+    let writer = Arc::new(DbWriteActor::open(
+        config.index.clone(),
+        CODEX_PARSER_VERSION.to_owned(),
+    )?);
     let listener = TcpListener::bind(("127.0.0.1", args.port))
         .map_err(|error| CoreError::io("bind local server", "127.0.0.1", error))?;
     listener
@@ -316,42 +441,27 @@ async fn serve(config: AppConfig, args: ServeArgs) -> Result<(), CoreError> {
         .map_err(|error| CoreError::io("read local server address", "127.0.0.1", error))?
         .port();
     let (tx, _) = broadcast::channel(64);
-    let initial = ArchiveUpdateBatch {
-        added_sessions: 0,
-        updated_session_ids: Vec::new(),
-        new_events: 0,
-        parse_errors: 0,
-        indexing_in_progress: false,
-    };
-    let last_update = Arc::new(RwLock::new(initial));
-    let mut watcher_handle = None;
-    if config.codex_home.is_dir() {
-        let (watcher, mut receiver) = ArchiveWatcher::start(
-            config.codex_home.clone(),
-            config.index.clone(),
-            WatcherConfig::default(),
-        )
-        .await?;
-        watcher_handle = Some(watcher);
-        let updates_tx = tx.clone();
-        let last = last_update.clone();
-        tokio::spawn(async move {
-            while let Some(update) = receiver.recv().await {
-                *last.write().await = update.clone();
-                let _ = updates_tx.send(update);
-            }
-        });
-    }
+    let last_update = Arc::new(RwLock::new(cli_idle_batch()));
     let state = Arc::new(ServerState {
         config,
+        writer,
+        lifecycle_lock: Arc::new(tokio::sync::Mutex::new(())),
+        watcher: Arc::new(Mutex::new(None)),
+        watcher_generation: Arc::new(AtomicU64::new(0)),
+        shutting_down: Arc::new(AtomicBool::new(false)),
         updates: tx,
         last_update,
+        previewed_exports: Arc::new(Mutex::new(HashMap::new())),
         web_dist: args.web_dist.or_else(|| {
             let path = PathBuf::from("apps/web/dist");
             path.is_dir().then_some(path)
         }),
         port,
     });
+    {
+        let _lifecycle = state.lifecycle_lock.lock().await;
+        start_cli_watcher_locked(&state).await?;
+    }
     println!("http://127.0.0.1:{port}");
     std::io::stdout()
         .flush()
@@ -372,9 +482,15 @@ async fn serve(config: AppConfig, args: ServeArgs) -> Result<(), CoreError> {
             Err(error) => break Err(CoreError::io("accept local request", "127.0.0.1", error)),
         }
     };
-    if let Some(watcher) = watcher_handle {
-        let _ = watcher.shutdown().await;
+    state.shutting_down.store(true, Ordering::SeqCst);
+    state.watcher_generation.fetch_add(1, Ordering::SeqCst);
+    let active = state.watcher.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(active) = active {
+        let _ = active.watcher.shutdown().await;
+        active.relay.abort();
+        let _ = active.relay.await;
     }
+    state.writer.shutdown();
     accept_result
 }
 
@@ -411,11 +527,20 @@ async fn handle_connection(stream: TcpStream, state: Arc<ServerState>) -> Result
     if path == "/api/events" && request.method == "GET" {
         return handle_sse(stream, state).await;
     }
-    let path = path.to_owned();
-    let query = query.to_owned();
+    let response = if request.method == "GET" && path == "/api/state" {
+        app_state_async(&state).await.and_then(json_response)
+    } else if request.method == "POST" && path == "/api/index/rebuild" {
+        rebuild_index_http(&state).await
+    } else {
+        let path = path.to_owned();
+        let query = query.to_owned();
+        let state_ref = Arc::clone(&state);
+        tokio::task::spawn_blocking(move || route_request(&request, &path, &query, &state_ref))
+            .await
+            .map_err(|error| CoreError::database(format!("request handler failed: {error}")))?
+    };
     tokio::task::spawn_blocking(move || {
         let mut stream = stream;
-        let response = route_request(&request, &path, &query, &state);
         match response {
             Ok((status, content_type, body)) => {
                 write_response(&mut stream, status, content_type, &body)
@@ -433,7 +558,7 @@ async fn handle_connection(stream: TcpStream, state: Arc<ServerState>) -> Result
         }
     })
     .await
-    .map_err(|error| CoreError::database(format!("request handler failed: {error}")))?
+    .map_err(|error| CoreError::database(format!("write HTTP response failed: {error}")))?
 }
 
 fn route_request(
@@ -442,8 +567,8 @@ fn route_request(
     query: &str,
     state: &ServerState,
 ) -> Result<(u16, &'static str, Vec<u8>), CoreError> {
-    if request.method == "GET" && path == "/api/state" {
-        return json_response(app_state(state)?);
+    if request.method == "GET" && path == "/api/diagnostics" {
+        return json_response(diagnostics(state)?);
     }
     if request.method == "GET" && path == "/api/sessions" {
         return json_response(list_sessions(state, query)?);
@@ -452,7 +577,8 @@ fn route_request(
         return json_response(search_sessions(state, query)?);
     }
     if request.method == "GET" && path == "/api/stats" {
-        return json_response(load_stats(&state.config)?);
+        let stats = state.config.open_read_store()?.compute_stats_overview()?;
+        return json_response(stats);
     }
     if request.method == "GET" && path.starts_with("/api/sessions/") {
         let parts = path
@@ -463,10 +589,14 @@ fn route_request(
         if parts.len() == 1 {
             let params = parse_query(query);
             let offset = parse_u64(params.get("offset"), 0);
-            let limit = parse_u64(params.get("limit"), 100).min(500);
-            let store = state.config.open_store()?;
+            let limit = parse_u64(params.get("limit"), 500).min(2_000);
+            let store = state.config.open_read_store()?;
             return match store.get_session_detail(&parts[0], offset, limit)? {
-                Some(page) => json_response(page),
+                Some(page) => {
+                    let redactor = Redactor::shared()?;
+                    let (redacted, _) = redactor.redact_detail_page(page, Some(131_072));
+                    json_response(redacted)
+                }
                 None => Ok((
                     404,
                     "application/json",
@@ -476,30 +606,13 @@ fn route_request(
             };
         }
         if parts.len() == 4 && parts[1] == "events" && parts[3] == "raw" {
-            let store = state.config.open_store()?;
+            let store = state.config.open_read_store()?;
             let raw = store
-                .get_event_raw(&parts[2])?
+                .get_event_raw_for_session(&parts[0], &parts[2])?
                 .ok_or_else(|| CoreError::not_found("event"))?;
-            let redacted = Redactor::new()?.redact_json(&raw, &["raw"]).0;
+            let redacted = Redactor::shared()?.redact_json(&raw, &["raw"]).0;
             return json_response(redacted);
         }
-    }
-    if request.method == "POST" && path == "/api/index/rebuild" {
-        let mut store = state.config.open_store()?;
-        store.rebuild_reset()?;
-        let update = if state.config.codex_home.is_dir() {
-            sync_codex_home_once(&state.config.codex_home, &mut store)?
-        } else {
-            ArchiveUpdateBatch {
-                added_sessions: 0,
-                updated_session_ids: Vec::new(),
-                new_events: 0,
-                parse_errors: 0,
-                indexing_in_progress: false,
-            }
-        };
-        let _ = state.updates.send(update);
-        return json_response(json!({"ok":true}));
     }
     if request.method == "POST" && (path == "/api/export/preview" || path == "/api/export") {
         return handle_export(request, state, path == "/api/export");
@@ -535,13 +648,127 @@ fn route_request(
     serve_static(request, path, state)
 }
 
-fn app_state(state: &ServerState) -> Result<Value, CoreError> {
-    let store = state.config.open_store()?;
-    let display = state.config.resolved_codex_home_display();
-    let diagnostics = store.diagnostics(display.clone(), None)?;
-    Ok(
-        json!({"version":env!("CARGO_PKG_VERSION"),"platform":env::consts::OS,"codex_home_display":display,"diagnostics":diagnostics,"indexing_in_progress":false}),
+async fn rebuild_index_http(
+    state: &Arc<ServerState>,
+) -> Result<(u16, &'static str, Vec<u8>), CoreError> {
+    let _lifecycle = state.lifecycle_lock.lock().await;
+    if state.shutting_down.load(Ordering::Acquire) {
+        return Err(CoreError::invalid_argument("server is shutting down"));
+    }
+    state.watcher_generation.fetch_add(1, Ordering::AcqRel);
+    let previous = state
+        .watcher
+        .lock()
+        .map_err(|_| CoreError::database("cli watcher lock poisoned"))?
+        .take();
+    if let Some(previous) = previous {
+        let shutdown_res = previous.watcher.shutdown().await;
+        previous.relay.abort();
+        let _ = previous.relay.await;
+        if let Err(error) = shutdown_res {
+            let idle = cli_idle_batch();
+            *state.last_update.write().await = idle.clone();
+            let _ = state.updates.send(idle);
+            return Err(error);
+        }
+    }
+    if let Ok(mut tickets) = state.previewed_exports.lock() {
+        tickets.clear();
+    }
+    let writer = Arc::clone(&state.writer);
+    let reset_res = tokio::task::spawn_blocking(move || {
+        writer.run(|writer_store| writer_store.rebuild_reset())
+    })
+    .await
+    .map_err(|error| CoreError::database(format!("rebuild task failed: {error}")))?;
+    if let Err(error) = reset_res {
+        let idle = cli_idle_batch();
+        *state.last_update.write().await = idle.clone();
+        let _ = state.updates.send(idle);
+        return Err(error);
+    }
+    let next = ArchiveUpdateBatch {
+        indexing_in_progress: state.config.codex_home.is_dir(),
+        ..cli_idle_batch()
+    };
+    *state.last_update.write().await = next.clone();
+    let _ = state.updates.send(next);
+    if state.config.codex_home.is_dir() {
+        start_cli_watcher_locked(state).await?;
+    }
+    json_response(json!({"ok":true}))
+}
+
+async fn app_state_async(state: &Arc<ServerState>) -> Result<Value, CoreError> {
+    let indexing = state.last_update.read().await.indexing_in_progress;
+    let state_clone = Arc::clone(state);
+    let (display, diagnostics) = tokio::task::spawn_blocking(
+        move || -> Result<(Option<String>, AppDiagnostics), CoreError> {
+            Ok((
+                state_clone.config.resolved_codex_home_display(),
+                diagnostics(&state_clone)?,
+            ))
+        },
     )
+    .await
+    .map_err(|error| CoreError::database(format!("app state task failed: {error}")))??;
+    Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "platform": env::consts::OS,
+        "codex_home_display": display,
+        "diagnostics": diagnostics,
+        "indexing_in_progress": indexing,
+    }))
+}
+
+fn diagnostics(state: &ServerState) -> Result<AppDiagnostics, CoreError> {
+    let store = state.config.open_read_store()?;
+    let display = state.config.resolved_codex_home_display();
+    let mut diagnostics = store.diagnostics(display, None)?;
+    diagnostics.source =
+        source_diagnostics(&state.config.codex_home, &state.config.codex_home_origin);
+    Ok(diagnostics)
+}
+
+fn source_diagnostics(home: &Path, origin: &str) -> SourceDiagnostics {
+    let mut diagnostics = SourceDiagnostics {
+        origin: Some(origin.to_owned()),
+        root_found: false,
+        ..SourceDiagnostics::default()
+    };
+    match discover_sources(home) {
+        Ok(report) => {
+            diagnostics.root_found = true;
+            diagnostics.sessions_found = report
+                .rollouts
+                .iter()
+                .any(|artifact| artifact.relative_path.starts_with("sessions/"));
+            diagnostics.archived_sessions_found = report
+                .rollouts
+                .iter()
+                .any(|artifact| artifact.relative_path.starts_with("archived_sessions/"));
+            diagnostics.rollout_files = report
+                .rollouts
+                .iter()
+                .filter(|artifact| artifact.relative_path.starts_with("sessions/"))
+                .count() as u64;
+            diagnostics.archived_rollout_files = report
+                .rollouts
+                .iter()
+                .filter(|artifact| artifact.relative_path.starts_with("archived_sessions/"))
+                .count() as u64;
+            diagnostics.session_index_found = report.session_index.is_some();
+            diagnostics.state_sqlite_found = report
+                .metadata_hints
+                .iter()
+                .any(|artifact| artifact.kind == SourceArtifactKind::StateSqlite);
+            diagnostics.warnings = report.warnings;
+        }
+        Err(error) => diagnostics
+            .warnings
+            .push(Redactor::redact_diagnostic_text(&error.to_string())),
+    }
+    diagnostics
 }
 
 fn list_sessions(state: &ServerState, query: &str) -> Result<Value, CoreError> {
@@ -549,31 +776,33 @@ fn list_sessions(state: &ServerState, query: &str) -> Result<Value, CoreError> {
     let limit = parse_u64(params.get("limit"), 50).min(200) as u32;
     let offset = parse_u64(params.get("cursor"), 0);
     let filter = params.get("filter").and_then(|value| parse_status(value));
-    let store = state.config.open_store()?;
-    let sessions = store.list_sessions(
-        params.get("query").map(String::as_str),
-        filter,
-        limit,
-        offset,
-    )?;
-    let total = store.all_session_summaries()?.len();
+    let query_text = params.get("query").map(String::as_str);
+    let store = state.config.open_read_store()?;
+    let redactor = Redactor::shared()?;
+    let (raw_sessions, total) = store.list_sessions_paged(query_text, filter, limit, offset)?;
+    let sessions = raw_sessions
+        .into_iter()
+        .map(|summary| redactor.redact_summary(&summary).0)
+        .collect::<Vec<_>>();
     Ok(
-        json!({"sessions":sessions,"total":total,"next_cursor": if sessions.len() as u64 + offset < total as u64 {Some((offset + sessions.len() as u64).to_string())} else {None::<String>}}),
+        json!({"sessions":sessions,"total":total,"next_cursor": if sessions.len() as u64 + offset < total {Some((offset + sessions.len() as u64).to_string())} else {None::<String>}}),
     )
 }
 
 fn search_sessions(state: &ServerState, query: &str) -> Result<Value, CoreError> {
     let params = parse_query(query);
     let text = params.get("query").cloned().unwrap_or_default();
-    let limit = parse_u64(params.get("limit"), 50).min(200) as u32;
-    let store = state.config.open_store()?;
-    let mut hits = store.search_events(&text, None, Some(&state.config.codex_home), limit)?;
-    let redactor = Redactor::new()?;
-    for hit in &mut hits {
-        hit.snippet = redactor.redact_str(&hit.snippet).0;
-        hit.source.file = redactor.redact_path_display(&hit.source.file).0;
-    }
-    Ok(json!({"hits":hits,"total":hits.len(),"next_cursor":Value::Null}))
+    let limit = parse_u64(params.get("limit"), 50).clamp(1, 200) as u32;
+    let offset = parse_u64(params.get("cursor"), 0);
+    let store = state.config.open_read_store()?;
+    let (hits, total) =
+        store.search_events_paged(&text, None, Some(&state.config.codex_home), limit, offset)?;
+    let next_cursor = if offset.saturating_add(hits.len() as u64) < total {
+        Some((offset + hits.len() as u64).to_string())
+    } else {
+        None::<String>
+    };
+    Ok(json!({"hits":hits,"total":total,"next_cursor":next_cursor}))
 }
 
 fn handle_export(
@@ -586,9 +815,9 @@ fn handle_export(
         .get("session_id")
         .and_then(Value::as_str)
         .ok_or_else(|| CoreError::invalid_argument("session_id is required"))?;
-    let format = match body.get("format").and_then(Value::as_str) {
-        Some("markdown") => ExportFormat::Markdown,
-        Some("json") => ExportFormat::Json,
+    let (format, format_key) = match body.get("format").and_then(Value::as_str) {
+        Some("markdown") => (ExportFormat::Markdown, "markdown"),
+        Some("json") => (ExportFormat::Json, "json"),
         _ => {
             return Ok((
                 400,
@@ -598,17 +827,23 @@ fn handle_export(
             ))
         }
     };
-    let store = state.config.open_store()?;
-    let summary = store
-        .all_session_summaries()?
-        .into_iter()
-        .find(|item| item.id == session_id)
-        .ok_or_else(|| CoreError::not_found("session"))?;
+    let mut store = state.config.open_read_store()?;
     let page = store
-        .get_session_detail(session_id, 0, summary.event_count)?
+        .get_session_detail_for_export(session_id)?
         .ok_or_else(|| CoreError::not_found("session"))?;
-    let preview = preview_export(&page, format, &Redactor::new()?)?;
+    drop(store);
+    let redactor = Redactor::shared()?;
+    let preview = preview_export(&page, format, redactor)?;
+    let digest = format!(
+        "{}:{}",
+        preview.content.len(),
+        sha256_hex(preview.content.as_bytes())
+    );
+    let ticket_key = (session_id.to_owned(), format_key);
     if !write {
+        if let Ok(mut tickets) = state.previewed_exports.lock() {
+            tickets.insert(ticket_key, digest);
+        }
         return json_response(preview);
     }
     if body.get("confirmed").and_then(Value::as_bool) != Some(true) {
@@ -617,6 +852,20 @@ fn handle_export(
             "application/json",
             serde_json::to_vec(&json!({"message":"confirmed must be true"}))
                 .map_err(CoreError::json)?,
+        ));
+    }
+    let expected_digest = state
+        .previewed_exports
+        .lock()
+        .map_err(|_| CoreError::database("preview ticket lock poisoned"))?
+        .get(&ticket_key)
+        .cloned()
+        .ok_or_else(|| {
+            CoreError::invalid_argument("export requires reviewing the redaction preview first")
+        })?;
+    if expected_digest != digest {
+        return Err(CoreError::invalid_argument(
+            "session content changed after preview; reopen preview before exporting",
         ));
     }
     let destination = body
@@ -629,6 +878,9 @@ fn handle_export(
         &preview,
         Some(&state.config.codex_home),
     )?;
+    if let Ok(mut tickets) = state.previewed_exports.lock() {
+        tickets.remove(&ticket_key);
+    }
     json_response(json!({"ok":true}))
 }
 
@@ -707,6 +959,7 @@ fn serve_static(
 }
 
 async fn handle_sse(mut stream: TcpStream, state: Arc<ServerState>) -> Result<(), CoreError> {
+    let mut receiver = state.updates.subscribe();
     let initial = state.last_update.read().await.clone();
     let payload = serde_json::to_string(&initial).map_err(CoreError::json)?;
     stream = tokio::task::spawn_blocking(move || -> Result<TcpStream, CoreError> {
@@ -722,7 +975,6 @@ async fn handle_sse(mut stream: TcpStream, state: Arc<ServerState>) -> Result<()
     })
     .await
     .map_err(|error| CoreError::database(format!("SSE handshake failed: {error}")))??;
-    let mut receiver = state.updates.subscribe();
     let mut current_stream = stream;
     loop {
         tokio::select! {

@@ -12,7 +12,7 @@
   </p>
   <p>
     <a href="https://github.com/bydxy/agent-session-viewer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/bydxy/agent-session-viewer?style=flat-square&color=1f2937" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/release-v0.1.1-1f6feb?style=flat-square" alt="v0.1.1" />
+    <img src="https://img.shields.io/badge/release-v0.1.2-1f6feb?style=flat-square" alt="v0.1.2" />
     <img src="https://img.shields.io/badge/scope-Codex-0f766e?style=flat-square" alt="Codex" />
     <img src="https://img.shields.io/badge/desktop-Windows%20Tauri%202-334155?style=flat-square" alt="Windows Tauri 2" />
   </p>
@@ -28,14 +28,14 @@
 **Agent Session Viewer** (**agent会话展示**) indexes persisted **Codex** sessions on your machine (`CODEX_HOME` / `~/.codex`) into a searchable, chronological engineering workbench. Built with Rust, Tauri 2, SQLite FTS5, React, TypeScript, and TanStack Virtual, it lets you inspect prompts, tool calls, command outputs, errors, sub-agent trees, and token metrics without touching source files.
 
 > [!NOTE]
-> Community open-source project — not affiliated with OpenAI. Windows desktop (`.exe`, NSIS, MSI), `agent` CLI, and local Web views have been verified in sandboxed runs; macOS and Linux builds are not yet verified on native hosts.
+> Community open-source project — not affiliated with OpenAI. On this `v0.1.2` Windows checkout after the final Round 7 code/test/doc edits, isolated Rust formatting/Clippy and full Debug + `--release` workspace tests (**94/94**: `agent-core` 77, `agent-desktop` 10, `agent-cli` 7), frontend typecheck/lint/Vitest (**51/51** across `14` files), Vite production build (`391.17 kB` main JS + lazy view chunks), Windows Tauri 2 release packaging (`3.69 MiB` NSIS / `5.34 MiB` MSI), NSIS silent install/launch/uninstall verification, Playwright E2E (**5/5**), CLI `10k`/`100k` benchmarks, and isolated `811`-file / `1.914 GB` benchmarks passed on the current application sources with source `SHA-256` immutability verified. Pending before tagging `v0.1.2`: Codex Round 8 `APPROVED` sign-off and cloud CI/Release runs. Non-Windows builds remain unverified locally.
 
 ## Key Capabilities
 
-- **Strictly Read-Only Source Access**: Never creates, modifies, truncates, or deletes files in `CODEX_HOME`, and never executes logged commands. All inspected output and exports pass through `redact` with mandatory manual preview confirmation before disk writes.
-- **Streaming Chunked Core (`agent-core`)**: Reads `.jsonl` and `.jsonl.zst` (Zstandard) rollouts in 1,000-event chunks using byte-offset incremental tracking and WAL SQLite (`events_fts` with `content=''`, `detail='none'`) so 100k-event indexing stays around **21 MB Peak RSS**.
-- **2D-First Workbench + Optional 3D Layer**: High-contrast, borderless Light/Dark UI (`1280×820` to `720×520`) featuring an **English / 简体中文** switcher (`en` default), TanStack Virtual lists (`14–23` mounted DOM rows for 10,000 events), `Ctrl+K` cross-session FTS5 search with read-only byte-offset snippets, sub-agent execution graph, token/tool analytics, and lazy-loaded 3D view (`8.52 kB` async chunk with 2D WebGL fallback).
-- **Non-Blocking Streaming Indexing**: Opens WAL SQLite in milliseconds (`167 ms` GUI window startup on an isolated `811`-file / `1.914 GB` benchmark) and streams recent sessions newest-first without locking UI reads while background indexing finishes.
+- **Strictly Read-Only Source Access**: Never creates, modifies, truncates, or deletes files in `CODEX_HOME`, and never executes logged commands. All inspected output, discovery warnings, error diagnostics, and exports pass through `redact` with mandatory manual preview confirmation and source-home confinement before disk writes.
+- **Streaming Chunked Core (`agent-core`)**: Reads `.jsonl` and `.jsonl.zst` (Zstandard, with `O(1)`-memory pre-flight stream integrity validation before DB commit) in 1,000-event chunks using linear full-prefix `PrefixDigest` verification and WAL SQLite (`events_fts` with `content=''`, `detail='none'`) so 100k-event indexing stays around **44 MB Peak RSS** in Windows release runs.
+- **2D-First Workbench**: High-contrast, borderless Light/Dark UI featuring an **English / 简体中文** switcher, TanStack Virtual lists, `Ctrl+K` cross-session FTS5 search with atomic snapshot paging and read-only symlink-confined snippets, sub-agent execution graph, token/tool analytics, a collision-safe project tree derived from redacted working directories, five derived 2D views (`Flow`, `Lanes`, `Waterfall`, `Files`, `Activity`) with accessible dual-encoded statuses, and an interactive `C001-C100` Component Gallery.
+- **Non-Blocking Streaming Indexing**: Uses transactional WAL `ReadConnPool` reads, an OS-thread archive relay joined deterministically on every runtime, and a dedicated `DbWriteActor` actor, streaming recent sessions newest-first while background indexing finishes (`205 ms` native window open and `115.81–121.53 ms` first session batch in synthetic `1.914 GB` Windows runs).
 - **Resilient Format Compatibility**: Single malformed JSONL lines emit recoverable `parse_error` events without halting ingestion; unknown top-level record types or payload fields preserve full `raw` JSON and `extensions`.
 
 ## Architecture
@@ -52,19 +52,20 @@ flowchart LR
     E --> F
 ```
 
-## Verified Benchmarks (Windows `--release`)
+## Benchmarks (`v0.1.2` Windows `--release`)
 
-Measured against synthetic isolated archives (`tests/rust/benchmark.py` and `tests/e2e/perf-10k.spec.ts`):
+Measured on this `v0.1.2` Windows checkout using isolated synthetic fixtures (source `SHA-256` unchanged):
 
 | Workload | Metric | Measured Result |
 | --- | --- | --- |
-| 10,000 events (`1.79 MB` JSONL) | Full scan / Rebuild / Peak RSS | `2058.75 ms` / `1103.84 ms` / `20.11 MB` |
-| 50,000 events (`8.97 MB` JSONL) | Full scan / Stats SQL / Peak RSS | `4971.95 ms` / `124.38 ms` / `20.73 MB` |
-| 100,000 events (`17.94 MB` JSONL) | Full scan / FTS5 Search / Peak RSS | `9590.78 ms` / `80.58 ms` / `20.88 MB` |
-| Web / Virtualized UI (10k events) | Cold TTI / FTS RTT / Scroll FPS | `290 ms` / `20.8 ms` / `139.6 fps` |
-| Desktop Large Archive (`811` files / `1.914 GB`) | Native Window / First Batch / Shutdown Abort | `167 ms` / `125.66–129.46 ms` / `108 ms` |
+| 10,000 events (`1.79 MB` JSONL) | Full scan / Rebuild / Peak RSS | `550.75 ms` / `547.59 ms` / `32.79 MB` |
+| 100,000 events (`17.94 MB` JSONL) | Full scan / FTS5 Search / Peak RSS | `7422.28 ms` / `143.11 ms` / `44.11 MB` |
+| Web / Virtualized UI (10k events) | Cold TTI / FTS RTT / Scroll FPS | `248 ms` / `17.9 ms` / `157.9 fps` |
+| Desktop Large Archive (`811` files / `1.914 GB`) | Native Window / First Batch / Shutdown Abort | `205 ms` / `115.81–121.53 ms` / `236 ms` GUI (`4.78 ms` core) |
 
-See [docs/PERFORMANCE.md](./docs/PERFORMANCE.md) for optimization history and bundle budgets.
+All benchmark fixtures and index databases stay strictly isolated outside `CODEX_HOME`. Non-Windows builds remain outside local verification.
+
+See [docs/PERFORMANCE.md](./docs/PERFORMANCE.md) for the benchmark methodology and optimization notes. The current acceptance ledgers are [FEATURE_MATRIX.md](./docs/FEATURE_MATRIX.md), [INNOVATION_MATRIX.md](./docs/INNOVATION_MATRIX.md), [COMPONENT_MATRIX.md](./docs/COMPONENT_MATRIX.md), and [DATA_DIAGNOSTICS.md](./docs/DATA_DIAGNOSTICS.md). Items marked `Planned` remain unfinished.
 
 ## Quick Start
 

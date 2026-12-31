@@ -4,6 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { AppStateDto, CompatibilityStatus, SessionStatus, SessionSummary } from '../../types';
 import type { SessionViewerClient } from '../../services/client';
 import { useI18n } from '../../i18n';
+import { groupSessionsByProject, loadProjectPreferences, projectDisplayLabel, saveProjectPreferences, type ProjectPreference } from './projectGrouping';
 import './sessions.css';
 
 export interface SessionSidebarProps {
@@ -65,16 +66,19 @@ export function SessionSidebar({
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [compatibility, setCompatibility] = useState<CompatibilityFilter>('all');
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [error, setError] = useState<unknown>();
   const [loading, setLoading] = useState(true);
   const [retryToken, setRetryToken] = useState(0);
   const [innerCollapsed, setInnerCollapsed] = useState(false);
+  const [projectPreferences, setProjectPreferences] = useState<Record<string, ProjectPreference>>(() => loadProjectPreferences());
   const collapsed = collapsedProp ?? innerCollapsed;
   const requestRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sessionsCountRef = useRef(0);
   const lastLoadAtRef = useRef(0);
   const throttleTimerRef = useRef<number | undefined>(undefined);
+  const archiveRevisionRef = useRef(0);
 
   sessionsCountRef.current = sessions.length;
 
@@ -86,15 +90,24 @@ export function SessionSidebar({
     unknown: t('statusUnknown'),
   }), [t]);
 
-  const formatUpdated = (value: string | null): string => value
-    ? new Intl.DateTimeFormat(language === 'zh-CN' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
-    : t('noTimestamp');
+  const formatUpdated = (value: string | null): string => {
+    if (!value) return t('noTimestamp');
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return t('noTimestamp');
+    return new Intl.DateTimeFormat(language === 'zh-CN' ? 'zh-CN' : 'en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+  };
 
   const compatibilityLabel = (value: CompatibilityStatus): string =>
     value === 'parse-error' ? t('compatParseErrors') : value;
 
   const load = useCallback(async (): Promise<void> => {
     lastLoadAtRef.current = Date.now();
+    const loadStartRevision = archiveRevisionRef.current;
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
@@ -104,7 +117,9 @@ export function SessionSidebar({
       const [state, loaded] = await Promise.all([client.getAppState(controller.signal), loadAllSessions(client, controller.signal)]);
       if (controller.signal.aborted) return;
       setAppState(state);
-      setLiveIndexing(state.indexing_in_progress);
+      if (archiveRevisionRef.current === loadStartRevision) {
+        setLiveIndexing(state.indexing_in_progress);
+      }
       setSessions(loaded);
       onSessionsLoaded?.(loaded, state);
       if (state.diagnostics.last_error) setError(new Error(state.diagnostics.last_error));
@@ -122,6 +137,7 @@ export function SessionSidebar({
     let unsubscribe: (() => void) | undefined;
     void client.subscribeArchiveUpdates((batch) => {
       if (disposed) return;
+      archiveRevisionRef.current += 1;
       setLiveIndexing(batch.indexing_in_progress);
       const hasChanges = batch.added_sessions > 0 || batch.updated_session_ids.length > 0 || batch.new_events > 0;
       if (!batch.indexing_in_progress) {
@@ -158,7 +174,47 @@ export function SessionSidebar({
     };
   }, [client, load]);
 
-  const filtered = useMemo(() => filterSessions(sessions, query, status, compatibility), [sessions, query, status, compatibility]);
+  const projectGroups = useMemo(() => groupSessionsByProject(sessions), [sessions]);
+  const editProjectPreference = (projectId: string, fallbackLabel: string): void => {
+    const existing = projectPreferences[projectId];
+    const customName = window.prompt(t('projectNamePrompt'), existing?.custom_name ?? fallbackLabel);
+    if (customName === null) return;
+    const next = { ...projectPreferences };
+    const trimmed = customName.trim();
+    next[projectId] = {
+      project_id: projectId,
+      favorite: existing?.favorite ?? false,
+      pinned: existing?.pinned ?? false,
+      ...(trimmed ? { custom_name: trimmed } : {}),
+      ...(existing?.color ? { color: existing.color } : {}),
+    };
+    setProjectPreferences(next);
+    saveProjectPreferences(next);
+  };
+  const toggleProjectFavorite = (projectId: string, fallbackLabel: string): void => {
+    const existing = projectPreferences[projectId];
+    const next = {
+      ...projectPreferences,
+      [projectId]: {
+        project_id: projectId,
+        favorite: !(existing?.favorite ?? false),
+        pinned: existing?.pinned ?? false,
+        ...(existing?.custom_name ? { custom_name: existing.custom_name } : {}),
+        ...(existing?.color ? { color: existing.color } : {}),
+      },
+    };
+    if (!existing && fallbackLabel.trim() === '') return;
+    setProjectPreferences(next);
+    saveProjectPreferences(next);
+  };
+  const filtered = useMemo(() => {
+    const filteredByControls = filterSessions(sessions, query, status, compatibility);
+    if (!selectedProjectId) return filteredByControls;
+    const selected = projectGroups.find((group) => group.project_id === selectedProjectId);
+    if (!selected) return filteredByControls;
+    const ids = new Set(selected.sessions.map((session) => session.id));
+    return filteredByControls.filter((session) => ids.has(session.id));
+  }, [sessions, query, status, compatibility, selectedProjectId, projectGroups]);
   const virtualizer = useVirtualizer({ count: filtered.length, getScrollElement: () => scrollRef.current, estimateSize: () => 70, overscan: 8 });
   const virtualItems = virtualizer.getVirtualItems();
   const rows = virtualItems.length > 0 ? virtualItems : filtered.slice(0, 50).map((_, index) => ({ index, key: index, start: index * 70, size: 70, lane: 0 }));
@@ -181,6 +237,10 @@ export function SessionSidebar({
       {coldStart ? <div className="session-empty-state"><strong>{t('selectCodexHome')}</strong><span>{t('selectCodexHomeDesc')}</span><span className="session-read-only-banner">{t('readOnlyStayLocal')}</span><Button size="md" variant="primary" onClick={() => { void client.selectCodexHome().then(() => setRetryToken((value) => value + 1)); }}>{t('selectCodexHome')}</Button></div> : null}
       {!explicitError && !coldStart && (loading || indexingActive) && sessions.length === 0 ? <div className="session-loading" role="status">{t('loadingSessions')}</div> : null}
       {!explicitError && !coldStart && !loading && !indexingActive && filtered.length === 0 ? <List items={[]} renderItem={() => null} empty={<div className="session-empty-state session-empty-filtered"><strong>{t('noMatchingSessions')}</strong><span>{t('adjustSearchFilters')}</span></div>} /> : null}
+      {projectGroups.length > 0 ? <div className="session-project-tree" role="tree" aria-label={t('projectTreeAria')}>
+        <button type="button" className={`session-project-node${selectedProjectId === null ? ' is-selected' : ''}`} onClick={() => setSelectedProjectId(null)} role="treeitem" aria-selected={selectedProjectId === null}><span>{t('allProjects')}</span><small>{sessions.length}</small></button>
+        {projectGroups.map((group) => <button key={group.project_id} type="button" className={`session-project-node${selectedProjectId === group.project_id ? ' is-selected' : ''}`} onClick={() => setSelectedProjectId(group.project_id)} onDoubleClick={() => editProjectPreference(group.project_id, group.label)} onContextMenu={(event) => { event.preventDefault(); toggleProjectFavorite(group.project_id, group.label); }} role="treeitem" aria-selected={selectedProjectId === group.project_id} title={t('projectNodeTooltip', { path: group.path_display })}><span>{projectDisplayLabel(group, projectPreferences)}{projectPreferences[group.project_id]?.favorite ? ' ★' : ''}</span><small>{group.session_count}</small></button>)}
+      </div> : null}
       <div ref={scrollRef} className="session-virtual-scroll" role="list" aria-label={t('sessionListAria')}>
         <div className="session-virtual-spacer" style={{ height: `${virtualizer.getTotalSize() || rows.length * 70}px` }}>
           {rows.map((virtualRow) => {

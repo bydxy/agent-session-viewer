@@ -11,7 +11,7 @@
 | 核心引擎 | **Rust + Tokio** | 负责文件发现、流式解析、异步监听、增量索引与导出脱敏；保证低内存与高吞吐 |
 | 本地索引 | **SQLite + FTS5** | 作为加速查询与全文检索的可重建索引层，严禁作为唯一事实来源 |
 | 桌面宿主 | **Tauri 2** | 提供轻量级原生窗口、系统集成与安全 Capability 隔离，仅作薄宿主层 |
-| 前端界面 | **React + TypeScript + Vite** | 构建高密度 2D 时间线（默认视图）、检查器、Diff/Code 视图及可插拔 3D 渲染壳 |
+| 前端界面 | **React + TypeScript + Vite** | 构建高密度 2D 时间线、检查器、Diff/Code 视图及二维分析视图 |
 
 ---
 
@@ -39,7 +39,7 @@ agent-session-viewer/
 │   ├── desktop/                     # Tauri 2 桌面宿主（src-tauri/，Capabilities、IPC、Window）
 │   └── web/                         # React + TypeScript + Vite 应用入口（桌面与本地 Web 共用）
 ├── packages/
-│   └── ui/                          # 共享 UI：Design Tokens CSS、基础组件、2D 时间线、可选 3D 壳
+│   └── ui/                          # 共享 UI：Design Tokens CSS、基础组件与二维可视化组件
 ├── fixtures/
 │   └── sanitized/                   # 人工脱敏 Codex 测试样例（按 CLI/Desktop 版本组织）
 ├── tests/                           # 跨层集成测试、Playwright UI/视觉测试、压测脚本
@@ -102,7 +102,7 @@ flowchart LR
 4. **`watcher`**：基于文件系统事件 + 防抖调度，依据文件身份与已持久化 `byte_offset` 增量读取，内置不完整尾行缓冲、截断/轮转探测与回退重扫机制。
 5. **`redact` & `export`**：仅在内存展示裁剪与用户显式触发导出时执行脱敏，绝不回写源数据。
 6. **`apps/desktop`（Tauri 2）**：管理单实例锁、原生窗口（macOS `HiddenInset` 交通灯对齐；Windows 无边框自绘标题栏按钮；Linux 系统边框或统一关闭按钮）、IPC 鉴权与资源清理。
-7. **`packages/ui`**：严格消费后端返回的展示模型与 Canonical Event Model。**2D 时间线为默认主视图**；3D 视图作为可替换子模块挂载，只消费标准事件流，无 WebGL 时自动回退到 2D 视图。
+7. **`packages/ui`**：严格消费后端返回的展示模型与 Canonical Event Model，所有流程、时间线和统计视图只采用二维 SVG/Canvas。
 
 ---
 
@@ -227,4 +227,4 @@ pub struct CanonicalEvent {
 ## 10. 可扩展性设计
 
 - **数据来源扩展**：通过 `SessionSourceAdapter` trait 隔离数据源实现。v0.1 仅实现并启用 `CodexAdapter`；未来接入其他 Agent 数据源时，只需新增 Adapter 并输出同一 `CanonicalEvent`，不得侵入索引层与 UI 层。
-- **视图扩展**：前端时间线、Agent 关系图与可选 3D 视图均通过统一只读 Selector 消费 `CanonicalEvent[]`，相互解耦且支持按需动态加载（Dynamic Import）。
+- **视图扩展**：前端时间线、Agent 关系图和统计图表通过统一只读 Selector 消费 `CanonicalEvent[]`，相互解耦且支持按需动态加载（Dynamic Import）。

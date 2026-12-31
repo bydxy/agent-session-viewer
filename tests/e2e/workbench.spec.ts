@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -19,11 +19,12 @@ const resolveAgentCliBinary = (): string => {
   const candidates = [
     resolve(repoRoot, 'target/debug', exeName),
     resolve(repoRoot, 'target/release', exeName),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+  ].filter((candidate) => existsSync(candidate));
+  if (candidates.length === 0) {
+    throw new Error(`agent-cli binary not found in target/. Checked: target/debug/${exeName}, target/release/${exeName}`);
   }
-  throw new Error(`agent-cli binary not found in target/. Checked: ${candidates.join(', ')}`);
+  candidates.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  return candidates[0] as string;
 };
 
 const copySanitizedSuites = (destination: string): void => {
@@ -123,16 +124,21 @@ const assertNoOverflowAndCapture = async (page: Page, shotName: string): Promise
         return { text: element.textContent?.trim() ?? '', left: rect.left, right: rect.right, width: rect.width, height: rect.height };
       })
       .filter((item) => item.width === 0 || item.height === 0 || item.right > viewportW + 2 || item.left < -1);
+    const truncatedTabs = Array.from(document.querySelectorAll('.asv-app-toolbar [role="tab"]'))
+      .filter((element) => element.scrollWidth > element.clientWidth + 2)
+      .map((element) => element.textContent?.trim() ?? '');
     return {
       scrollWidth: doc.scrollWidth,
       innerWidth: viewportW,
       toolbarOverflow: toolbar ? toolbar.scrollWidth > toolbar.clientWidth + 2 : false,
       toolbarHeight: toolbarRect?.height ?? 0,
       clippedControls,
+      truncatedTabs,
     };
   });
   expect(metrics.scrollWidth, `${shotName} horizontal scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth + 1);
   expect(metrics.clippedControls, `${shotName} clipped toolbar controls`).toEqual([]);
+  expect(metrics.truncatedTabs, `${shotName} truncated tabs`).toEqual([]);
   await page.screenshot({ path: join(visualDir, `${shotName}.png`), fullPage: false, animations: 'disabled' });
 };
 
@@ -146,7 +152,7 @@ test.describe('Agent Session Viewer E2E & visual verification', () => {
     }
   });
 
-  test('renders 1280x820 Light/Dark views, subagents, analytics, redaction, and 3D fallback cleanly', async ({ page }) => {
+  test('renders 1280x820 Light/Dark views, subagents, and analytics cleanly', async ({ page }) => {
     server = await startServer();
     const errors: string[] = [];
     attachGuards(page, errors);
@@ -188,11 +194,11 @@ test.describe('Agent Session Viewer E2E & visual verification', () => {
     await expect(page.getByText('Model usage')).toBeVisible();
     await assertNoOverflowAndCapture(page, 'desktop-1280x820-dark-analytics');
 
-    await page.getByRole('tab', { name: '3D' }).click();
-    await page.waitForTimeout(300);
-    await assertNoOverflowAndCapture(page, 'desktop-1280x820-dark-3d');
-    const fallbackBtn = page.getByRole('button', { name: 'Back to 2D' });
-    if (await fallbackBtn.isVisible()) await fallbackBtn.click();
+    await page.getByRole('tab', { name: 'Flow', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Execution flow' })).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Gallery', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Component gallery' })).toBeVisible();
 
     expect(errors).toEqual([]);
   });
@@ -289,10 +295,18 @@ test.describe('Agent Session Viewer E2E & visual verification', () => {
     await langToggle.click();
     await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe('zh-CN');
     await expect(langToggle).toHaveText('中文');
-    await expect(page.getByRole('tab', { name: '时间线' })).toBeVisible();
-    await expect(page.getByRole('tab', { name: '智能体' })).toBeVisible();
-    await expect(page.getByRole('tab', { name: '统计' })).toBeVisible();
-    await expect(page.getByText('只读')).toBeVisible();
+    await expect(page.getByRole('tab', { name: '时间线', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '智能体', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '统计分析', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '流程', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '组件', exact: true })).toBeVisible();
+    await expect(page.getByText('只读', { exact: true })).toBeVisible();
+
+    await page.getByRole('tab', { name: '流程', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '执行流程' })).toBeVisible();
+    await page.getByRole('tab', { name: '组件', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '组件画廊' })).toBeVisible();
+    await page.getByRole('tab', { name: '时间线', exact: true }).click();
 
     await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
     await assertNoOverflowAndCapture(page, 'desktop-1280x820-zh-cn-light');

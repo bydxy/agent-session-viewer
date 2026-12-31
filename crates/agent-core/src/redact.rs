@@ -7,7 +7,9 @@ use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 
 use crate::error::CoreError;
-use crate::model::{CanonicalEvent, SessionSummary, SourceLocation};
+use crate::model::{
+    CanonicalEvent, SearchHit, SessionDetailPage, SessionSummary, SourceLocation, SubagentLink,
+};
 
 const REDACTED: &str = "[REDACTED]";
 const REDACTED_ACCOUNT: &str = "[REDACTED_ACCOUNT]";
@@ -91,13 +93,13 @@ impl Redactor {
     }
 
     /// Redact structural identifiers (`id`, `session_id`, `turn_id`) while
-    /// preserving standard UUIDs needed for session correlation unless they
-    /// contain secrets, credentials, or local paths.
+    /// preserving standard clean UUIDs needed for session correlation. Non-UUID
+    /// values undergo complete redaction including embedded UUID and hex rules.
     pub fn redact_envelope_id(&self, value: &str) -> (String, u64) {
         if is_clean_uuid(value) {
             return (value.to_owned(), 0);
         }
-        self.redact_str_without_uuid(value)
+        self.redact_str(value)
     }
 
     /// Redact arbitrary display text and return the number of replacements.
@@ -107,11 +109,6 @@ impl Redactor {
         count += uuid_count;
         let (cow, hex_count) = replace_literal_cow(&self.hex_secret, cow, REDACTED);
         count += hex_count;
-        (cow.into_owned(), count)
-    }
-
-    fn redact_str_without_uuid(&self, input: &str) -> (String, u64) {
-        let (cow, count) = self.redact_cow_without_uuid(Cow::Borrowed(input));
         (cow.into_owned(), count)
     }
 
@@ -154,13 +151,91 @@ impl Redactor {
         (cow, count)
     }
 
-    /// Redact a path for display while retaining a small amount of context.
+    /// Redact a path for display while retaining relative rollout directory context.
     pub fn redact_path_display(&self, path: &str) -> (String, u64) {
         if looks_absolute_path(path) {
-            (mask_absolute_path(path), 1)
-        } else {
-            (path.to_owned(), 0)
+            let masked = mask_absolute_path(path);
+            let (redacted, extra) = self.redact_str(&masked);
+            return (redacted, 1 + extra);
         }
+        self.redact_str(path)
+    }
+
+    /// Redact a display path without propagating regex initialization failures.
+    pub fn redact_path_display_lossy(path: &str) -> String {
+        Self::shared()
+            .map(|redactor| redactor.redact_path_display(path).0)
+            .unwrap_or_else(|_| "<path>".to_owned())
+    }
+
+    /// Redact diagnostic messages and warnings so emails, tokens, UUIDs, and paths stay masked.
+    pub fn redact_diagnostic_text(text: &str) -> String {
+        Self::shared()
+            .map(|redactor| {
+                if looks_absolute_path(text) {
+                    redactor.redact_path_display(text).0
+                } else {
+                    redactor.redact_str(text).0
+                }
+            })
+            .unwrap_or_else(|_| "<redacted>".to_owned())
+    }
+
+    /// Redact every field of one sub-agent link.
+    pub fn redact_subagent_link(&self, link: &SubagentLink) -> (SubagentLink, u64) {
+        let (session_id, mut count) = self.redact_envelope_id(&link.session_id);
+        let (parent_session_id, added) = self.redact_envelope_id(&link.parent_session_id);
+        count += added;
+        let (spawn_event_id, added) = link
+            .spawn_event_id
+            .as_deref()
+            .map(|item| {
+                let (redacted, c) = self.redact_envelope_id(item);
+                (Some(redacted), c)
+            })
+            .unwrap_or((None, 0));
+        count += added;
+        let (title, added) = self.redact_optional(&link.title);
+        count += added;
+        (
+            SubagentLink {
+                session_id,
+                parent_session_id,
+                spawn_event_id,
+                title,
+                status: link.status,
+            },
+            count,
+        )
+    }
+
+    /// Redact an entire session detail page and optionally truncate oversized preview strings.
+    pub fn redact_detail_page(
+        &self,
+        mut page: SessionDetailPage,
+        preview_string_limit: Option<usize>,
+    ) -> (SessionDetailPage, u64) {
+        let (summary, mut count) = self.redact_summary(&page.summary);
+        page.summary = summary;
+        let mut events = Vec::with_capacity(page.events.len());
+        for event in &page.events {
+            let (mut redacted, added) = self.redact_event(event);
+            count += added;
+            if let Some(limit) = preview_string_limit {
+                cap_json_preview(&mut redacted.data, limit);
+                cap_json_preview(&mut redacted.extensions, limit);
+            }
+            events.push(redacted);
+        }
+        page.events = events;
+        let mut subagents = Vec::with_capacity(page.subagents.len());
+        for link in &page.subagents {
+            let (redacted, added) = self.redact_subagent_link(link);
+            count += added;
+            subagents.push(redacted);
+        }
+        page.subagents = subagents;
+        (page, count)
     }
 
     /// Recursively redact JSON. Exemptions are accepted only at exact
@@ -242,6 +317,25 @@ impl Redactor {
         )
     }
 
+    /// Redact every user-visible field of a search hit, including metadata fields.
+    pub fn redact_search_hit(&self, hit: &SearchHit) -> SearchHit {
+        SearchHit {
+            session_id: self.redact_envelope_id(&hit.session_id).0,
+            event_id: self.redact_envelope_id(&hit.event_id).0,
+            ordinal: hit.ordinal,
+            timestamp: self.redact_optional(&hit.timestamp).0,
+            actor: self.redact_str(&hit.actor).0,
+            kind: self.redact_str(&hit.kind).0,
+            snippet: self.redact_str(&hit.snippet).0,
+            source: SourceLocation {
+                file: self.redact_path_display(&hit.source.file).0,
+                line: hit.source.line,
+                byte_offset: hit.source.byte_offset,
+            },
+            compatibility: hit.compatibility,
+        }
+    }
+
     /// Redact the display fields of a session summary.
     pub fn redact_summary(&self, summary: &SessionSummary) -> (SessionSummary, u64) {
         let (id, mut count) = self.redact_envelope_id(&summary.id);
@@ -294,11 +388,12 @@ impl Redactor {
         match value {
             Value::Null | Value::Bool(_) | Value::Number(_) => (value.clone(), 0),
             Value::String(text) => {
-                if is_safe_session_id(path) {
+                if is_safe_session_id(path) && is_clean_uuid(text) {
                     return (value.clone(), 0);
                 }
-                if is_safe_source_file(path) && !looks_absolute_path(text) {
-                    return (value.clone(), 0);
+                if is_safe_source_file(path) {
+                    let (redacted, count) = self.redact_path_display(text);
+                    return (Value::String(redacted), count);
                 }
                 let trimmed = text.trim_start();
                 if trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -585,4 +680,110 @@ fn mask_absolute_path(path: &str) -> String {
 
 fn trim_path_punctuation(value: &str) -> &str {
     value.trim_end_matches(['.', ',', ';', ')', ']', '}', '\'', '"'])
+}
+
+/// Truncate long strings inside JSON values for paginated preview responses while leaving
+/// stored raw payloads intact for lazy full retrieval.
+pub fn cap_json_preview(value: &mut Value, max_chars: usize) {
+    match value {
+        Value::String(text) => {
+            if let Some((cutoff, _)) = text.char_indices().nth(max_chars) {
+                let remaining = text.chars().count().saturating_sub(max_chars);
+                text.truncate(cutoff);
+                text.push_str(&format!(
+                    "\n… [truncated {remaining} chars; open Raw JSON for full event]"
+                ));
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                cap_json_preview(item, max_chars);
+            }
+        }
+        Value::Object(map) => {
+            for entry in map.values_mut() {
+                cap_json_preview(entry, max_chars);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// Compute a standard SHA-256 lowercase hexadecimal digest without external dependencies.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (bytes.len() as u64).wrapping_mul(8);
+    let mut padded = bytes.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for block in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (idx, word) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[idx] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for idx in 16..64 {
+            let s0 =
+                w[idx - 15].rotate_right(7) ^ w[idx - 15].rotate_right(18) ^ (w[idx - 15] >> 3);
+            let s1 = w[idx - 2].rotate_right(17) ^ w[idx - 2].rotate_right(19) ^ (w[idx - 2] >> 10);
+            w[idx] = w[idx - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[idx - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for idx in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[idx])
+                .wrapping_add(w[idx]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{word:08x}"));
+    }
+    out
 }

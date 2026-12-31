@@ -8,7 +8,7 @@
 - [ ] Parser Adapter
 - [ ] Realtime Watcher
 - [ ] SQLite Index
-- [ ] Timeline / Graph / 3D UI
+- [ ] Timeline / Graph UI
 - [ ] Packaging / Updates
 - [ ] Documentation
 

@@ -149,6 +149,25 @@ pub struct AppDiagnostics {
     pub unknown_events: u64,
     pub last_error: Option<String>,
     pub parser_version: String,
+    pub source: SourceDiagnostics,
+}
+
+/// Read-only metadata discovered from the configured Codex source tree.
+///
+/// Paths are already display-safe and the scan only inspects directory and
+/// file metadata. The source rollout contents remain untouched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SourceDiagnostics {
+    pub origin: Option<String>,
+    pub root_found: bool,
+    pub sessions_found: bool,
+    pub archived_sessions_found: bool,
+    pub session_index_found: bool,
+    pub state_sqlite_found: bool,
+    pub rollout_files: u64,
+    pub archived_rollout_files: u64,
+    pub warnings: Vec<String>,
 }
 
 /// An output format supported by the redacted export pipeline.

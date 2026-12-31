@@ -22,16 +22,40 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install Node dependencies and build web assets
+      - name: Verify release tag matches package manifests
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tagVer = $env:GITHUB_REF_NAME.TrimStart('v')
+          $pkg = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $webPkg = (Get-Content -Raw apps/web/package.json | ConvertFrom-Json).version
+          $uiPkg = (Get-Content -Raw packages/ui/package.json | ConvertFrom-Json).version
+          $tauriVer = (Get-Content -Raw apps/desktop/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $cargoToml = Get-Content -Raw Cargo.toml
+          if ($cargoToml -notmatch 'version\s*=\s*"([^"]+)"') { throw "Missing Cargo workspace version" }
+          $cargoVer = $Matches[1]
+          foreach ($entry in @(@("package.json", $pkg), @("apps/web/package.json", $webPkg), @("packages/ui/package.json", $uiPkg), @("tauri.conf.json", $tauriVer), @("Cargo.toml", $cargoVer))) {
+            if ($entry[1] -ne $tagVer) { throw "Version mismatch: $($entry[0]) has $($entry[1]), expected $tagVer" }
+          }
+      - name: Install Node dependencies and run full quality gates
         run: |
           npm ci
           npm run check
           npm run lint
           npx tsc --noEmit
           npm test
+          node tests/rust/verify-contracts.mjs
           npm run build
-      - name: Build release CLI binary
-        run: cargo build --release -p agent-cli
+      - name: Verify Rust formatting, lint, tests, and build release CLI
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cargo build --release -p agent-cli
+      - name: Install Playwright Chromium and run release E2E suite
+        run: |
+          npx playwright install chromium
+          npx playwright test
       - name: Build Tauri 2 Windows installers
         run: npx tauri build
       - name: Package CLI zip artifact

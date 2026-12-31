@@ -119,31 +119,32 @@ impl CoreError {
         }
     }
 
-    /// Construct a redaction failure from a safe description.
+    /// Construct a redaction failure without re-entering redactor initialization.
     pub fn redaction_failed(message: impl Into<String>) -> Self {
         Self::RedactionFailed {
-            message: mask_text(message.into()),
+            message: mask_embedded_paths(&message.into()),
         }
     }
 }
 
 /// Return a display-safe path. Absolute paths are deliberately collapsed to a
-/// marker so a user name, drive letter, or workspace hierarchy cannot escape.
+/// marker, and relative segments still scrub emails, secrets, and UUIDs.
 pub fn safe_path_display(path: impl AsRef<Path>) -> String {
     let path = path.as_ref().to_string_lossy();
     if looks_absolute(&path) {
         "<path>".to_owned()
     } else {
-        path.into_owned()
+        crate::redact::Redactor::redact_path_display_lossy(&path)
     }
 }
 
 fn mask_text(value: String) -> String {
-    if looks_absolute(&value) {
+    let path_masked = if looks_absolute(&value) {
         "<path>".to_owned()
     } else {
         mask_embedded_paths(&value)
-    }
+    };
+    crate::redact::Redactor::redact_diagnostic_text(&path_masked)
 }
 
 fn mask_embedded_paths(value: &str) -> String {

@@ -89,6 +89,19 @@ export interface AppDiagnostics {
   unknown_events: number;
   last_error: string | null;
   parser_version: string;
+  source?: SourceDiagnostics;
+}
+
+export interface SourceDiagnostics {
+  origin: string | null;
+  root_found: boolean;
+  sessions_found: boolean;
+  archived_sessions_found: boolean;
+  session_index_found: boolean;
+  state_sqlite_found: boolean;
+  rollout_files: number;
+  archived_rollout_files: number;
+  warnings: string[];
 }
 
 export type ExportFormat = 'json' | 'markdown';

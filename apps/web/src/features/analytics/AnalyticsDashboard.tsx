@@ -68,7 +68,7 @@ export function AnalyticsDashboard({ stats, activeSession, onEventJump }: Analyt
   const unknownLabel = t('statusUnknown');
   const formatTokens = (value: number | null): string => value === null ? unknownLabel : value.toLocaleString();
   const totalTokens = stats.token_total === null ? t('unknownTokensWithSessions', { count: stats.unknown_token_sessions }) : stats.token_total.toLocaleString();
-  return <section className="asv-analytics" aria-label="Analytics dashboard">
+  return <section className="asv-analytics" aria-label={t('analyticsDashboardAria')}>
     <div className="asv-analytics-head"><div><p className="asv-eyebrow">{t('analyticsEyebrow')}</p><h1>{t('analyticsTitle')}</h1></div><span className="asv-analytics-scope">{activeSession ? t('analyticsScopeSession', { id: activeSession.summary.id }) : t('analyticsScopeAll')}</span></div>
     <div className="asv-analytics-kpis">
       <article><span>{t('kpiTotalSessions')}</span><strong>{stats.total_sessions.toLocaleString()}</strong></article>
