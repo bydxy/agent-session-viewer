@@ -151,7 +151,7 @@ pub fn discover_sources(root: &Path) -> Result<DiscoveryReport, CoreError> {
     let mut rollouts = Vec::new();
     let mut warnings = Vec::new();
     if let Some(sessions_dir) = sessions_dir {
-        scan_rollouts_with_warnings(&canonical_root, &sessions_dir, &mut rollouts, &mut warnings);
+        scan_rollouts_with_warnings(&canonical_root, &sessions_dir, &mut rollouts, &mut warnings)?;
     } else {
         warnings.push("sessions directory not found".to_owned());
     }
@@ -161,7 +161,7 @@ pub fn discover_sources(root: &Path) -> Result<DiscoveryReport, CoreError> {
             &archived_sessions_dir,
             &mut rollouts,
             &mut warnings,
-        );
+        )?;
     }
 
     rollouts.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
@@ -223,20 +223,25 @@ fn scan_rollouts_with_warnings(
     directory: &Path,
     output: &mut Vec<DiscoveredArtifact>,
     warnings: &mut Vec<String>,
-) {
-    let metadata = fs::symlink_metadata(directory)
-        .map_err(|error| map_io("inspect rollout directory", directory, error));
-    let Ok(metadata) = metadata else {
-        warnings.push(format_warning(
-            root,
-            directory,
-            "could not inspect directory",
-        ));
-        return;
+) -> Result<(), CoreError> {
+    let metadata = match fs::symlink_metadata(directory) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let mapped = map_io("inspect rollout directory", directory, error);
+            if matches!(mapped, CoreError::PermissionDenied { .. }) {
+                return Err(mapped);
+            }
+            warnings.push(format_warning(
+                root,
+                directory,
+                "could not inspect directory",
+            ));
+            return Ok(());
+        }
     };
     if metadata.file_type().is_symlink() {
         warnings.push(format_warning(root, directory, "skipped symlink source"));
-        return;
+        return Ok(());
     }
     if !metadata.is_dir() {
         warnings.push(format_warning(
@@ -244,48 +249,56 @@ fn scan_rollouts_with_warnings(
             directory,
             "rollout source is not a directory",
         ));
-        return;
+        return Ok(());
     }
 
     let canonical_directory = match canonical_inside(root, directory, "rollout directory") {
         Ok(path) => path,
+        Err(error @ CoreError::PermissionDenied { .. }) => return Err(error),
         Err(error) => {
             warnings.push(format!(
                 "rollout directory skipped: {}",
                 crate::redact::Redactor::redact_diagnostic_text(&error.to_string())
             ));
-            return;
+            return Ok(());
         }
     };
     let entries = match read_directory(&canonical_directory, "read rollout directory") {
         Ok(entries) => entries,
+        Err(error @ CoreError::PermissionDenied { .. }) => return Err(error),
         Err(error) => {
             warnings.push(format!(
                 "rollout directory skipped: {}",
                 crate::redact::Redactor::redact_diagnostic_text(&error.to_string())
             ));
-            return;
+            return Ok(());
         }
     };
     for entry in entries {
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| map_io("inspect rollout entry", &path, error));
-        let Ok(metadata) = metadata else {
-            warnings.push(format_warning(root, &path, "could not inspect entry"));
-            continue;
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let mapped = map_io("inspect rollout entry", &path, error);
+                if matches!(mapped, CoreError::PermissionDenied { .. }) {
+                    return Err(mapped);
+                }
+                warnings.push(format_warning(root, &path, "could not inspect entry"));
+                continue;
+            }
         };
         if metadata.file_type().is_symlink() {
             warnings.push(format_warning(root, &path, "skipped symlink source"));
             continue;
         }
         if metadata.is_dir() {
-            scan_rollouts_with_warnings(root, &path, output, warnings);
+            scan_rollouts_with_warnings(root, &path, output, warnings)?;
         } else if metadata.is_file() {
             let kind = rollout_kind(&path);
             if let Some(kind) = kind {
                 match artifact_from_path(root, &path, kind) {
                     Ok(artifact) => output.push(artifact),
+                    Err(error @ CoreError::PermissionDenied { .. }) => return Err(error),
                     Err(error) => warnings.push(format!(
                         "rollout file skipped: {}",
                         crate::redact::Redactor::redact_diagnostic_text(&error.to_string())
@@ -294,6 +307,7 @@ fn scan_rollouts_with_warnings(
             }
         }
     }
+    Ok(())
 }
 
 fn format_warning(root: &Path, path: &Path, reason: &str) -> String {
